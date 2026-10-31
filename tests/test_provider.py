@@ -51,3 +51,40 @@ async def test_openrouter_embedding_request_includes_dimensions():
         "dimensions": 1536,
     }
     assert len(vectors[0]) == 1536
+
+
+@pytest.mark.asyncio
+async def test_openrouter_transcription_uses_audio_endpoint():
+    captured = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["body"] = request.content
+        return httpx.Response(200, json={"text": "Merhaba dünya"})
+
+    client = OpenAICompatibleClient(
+        provider="openrouter",
+        base_url="https://openrouter.ai/api/v1",
+        api_key="test-key",
+        model="microsoft/mai-transcribe-2",
+        timeout=30,
+        connect_timeout=5,
+    )
+    await client._client.aclose()
+    client._client = httpx.AsyncClient(
+        base_url="https://openrouter.ai/api/v1/",
+        transport=httpx.MockTransport(handler),
+    )
+
+    text = await client.transcribe(
+        b"fake-mp3-data",
+        mimetype="audio/mp3",
+        language="tr",
+    )
+    await client.close()
+
+    assert captured["url"] == "https://openrouter.ai/api/v1/audio/transcriptions"
+    assert b'microsoft/mai-transcribe-2' in captured["body"]
+    assert b'audio.mp3' in captured["body"]
+    assert b'audio/mpeg' in captured["body"]
+    assert text == "Merhaba dünya"

@@ -174,6 +174,30 @@ Metin ve embedding farklı sağlayıcılarda olduğunda anahtarları ayrı tutun
 `EMBEDDINGS_API_KEY_FILE` verilmezse ve iki taraf aynı sağlayıcıdaysa `AI_API_KEY`
 kullanılır.
 
+## Ses transkripsiyonu (STT)
+
+Odoo'nun `/ai/transcription` endpointi OpenRouter STT hizmetine bağlanır:
+
+```dotenv
+TRANSCRIPTION_ENABLED=true
+TRANSCRIPTION_PROVIDER=openrouter
+TRANSCRIPTION_BASE_URL=https://openrouter.ai/api/v1
+TRANSCRIPTION_API_KEY_FILE=/run/secrets/openrouter_api_key
+TRANSCRIPTION_MODEL=microsoft/mai-transcribe-2
+```
+
+`microsoft/mai-transcribe-2` OpenRouter'un ölçülen en düşük gecikmeli STT
+modellerinden biridir (P50 ~0.28 sn) ve Türkçe dahil 60 dili destekler. Daha
+yaygın/ucuz bir alternatif için `TRANSCRIPTION_MODEL=openai/whisper-large-v3-turbo`
+kullanılabilir.
+
+Odoo sesi MP3/base64 olarak gönderir; gateway bunu OpenRouter'ın
+`/audio/transcriptions` endpointine multipart dosya olarak iletir ve `{text}`
+yanıtını Odoo'ya döndürür.
+
+> OpenRouter, ses istekleri için hesapta en az **$0.50** bakiye istiyor. Bakiye
+> yetersizse 402 döner; bu bir model/endpoint hatası değildir.
+
 ## Desteklenen özellikler
 
 - OpenRouter, DeepSeek veya OpenAI uyumlu metin completions
@@ -181,7 +205,7 @@ kullanılır.
 - `schema` verildiğinde JSON modu (sağlayıcı desteklemezse bir kez normal moda düşer)
 - Senkron ve webhook tabanlı asenkron akış
 - OpenRouter `qwen/qwen3-embedding-8b` dahil OpenAI uyumlu embedding
-- Opsiyonel OpenAI uyumlu Whisper transkripsiyon sağlayıcısı
+- OpenRouter üzerinden `microsoft/mai-transcribe-2` veya başka bir STT modeli
 - Opsiyonel OpenAI uyumlu görsel üretimi
 
 ## Kurulum

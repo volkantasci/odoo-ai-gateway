@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import mimetypes
 from typing import Any
 
 import httpx
@@ -202,12 +203,30 @@ class OpenAICompatibleClient:
         data: dict[str, str] = {"model": self.model}
         if language:
             data["language"] = language
+        normalized_mimetype = {
+            "audio/mp3": "audio/mpeg",
+            "audio/x-mp3": "audio/mpeg",
+            "audio/mpeg3": "audio/mpeg",
+        }.get((mimetype or "").lower(), mimetype or "audio/mpeg")
+        extension = mimetypes.guess_extension(normalized_mimetype) or ".mp3"
         response = await self._client.post(
             "audio/transcriptions",
             headers=self._headers(),
             data=data,
-            files={"file": ("audio", audio_bytes, mimetype or "audio/mpeg")},
+            files={
+                "file": (
+                    f"audio{extension}",
+                    audio_bytes,
+                    normalized_mimetype,
+                )
+            },
         )
+        if response.status_code == 402 and self.provider == "openrouter":
+            raise ProviderError(
+                "OpenRouter ses transkripsiyonu için hesapta en az $0.50 "
+                "bakiye gerekiyor.",
+                status_code=402,
+            )
         if response.status_code >= 400:
             raise ProviderError(
                 f"{self.provider} transkripsiyon sağlayıcısı hata döndürdü "

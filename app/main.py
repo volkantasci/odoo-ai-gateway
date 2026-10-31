@@ -120,6 +120,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "embeddings_model": runtime_settings.embeddings_model,
             "embeddings_dimensions": runtime_settings.embeddings_dimensions,
             "transcription_enabled": runtime_settings.transcription_enabled,
+            "transcription_provider": runtime_settings.transcription_provider,
+            "transcription_model": runtime_settings.transcription_model,
             "image_generation_enabled": runtime_settings.image_generation_enabled,
         }
 

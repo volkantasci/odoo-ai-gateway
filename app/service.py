@@ -73,6 +73,9 @@ class GatewayService:
                 model=settings.transcription_model,
                 timeout=settings.request_timeout_seconds,
                 connect_timeout=settings.connect_timeout_seconds,
+                extra_headers=_openrouter_headers(
+                    settings, settings.transcription_provider
+                ),
             )
         if settings.image_generation_enabled:
             self.image_client = OpenAICompatibleClient(

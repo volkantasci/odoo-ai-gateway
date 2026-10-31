@@ -83,11 +83,11 @@ class Settings(BaseSettings):
     # Optional OpenAI-compatible features
     # ------------------------------------------------------------------
     transcription_enabled: bool = False
-    transcription_provider: str = "openai"
-    transcription_base_url: str = "https://api.openai.com/v1"
+    transcription_provider: str = "openrouter"
+    transcription_base_url: str = "https://openrouter.ai/api/v1"
     transcription_api_key: SecretStr | None = None
     transcription_api_key_file: str | None = None
-    transcription_model: str = "whisper-1"
+    transcription_model: str = "microsoft/mai-transcribe-2"
 
     image_generation_enabled: bool = False
     image_provider: str = "openai"
