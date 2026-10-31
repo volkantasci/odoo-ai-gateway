@@ -127,20 +127,20 @@ Callback gövdesi:
 ## Sağlayıcı ve model yapılandırması
 
 Metin sağlayıcısı `AI_PROVIDER`, metin modeli `TEXT_MODEL` ile değiştirilir.
-OpenRouter örneği:
+Varsayılan/önerilen metin profili DeepSeek doğrudan bağlantıdır:
 
 ```dotenv
-AI_PROVIDER=openrouter
-AI_API_KEY_FILE=/run/secrets/ai_api_key
-AI_BASE_URL=https://openrouter.ai/api/v1
-TEXT_MODEL=deepseek/deepseek-chat
-TEXT_REASONING_MODEL=deepseek/deepseek-r1
-OPENROUTER_REFERER=https://myodoo.voslo.co
-OPENROUTER_TITLE=Voslo Odoo AI
+AI_PROVIDER=deepseek
+AI_API_KEY_FILE=/run/secrets/deepseek_api_key
+AI_BASE_URL=https://api.deepseek.com/v1
+TEXT_MODEL=deepseek-chat
+TEXT_REASONING_MODEL=deepseek-reasoner
 ```
 
-OpenRouter API anahtarı `/run/secrets/ai_api_key` dosyasından okunur. Anahtar
-repoya, `.env.example` dosyasına veya imaja konmaz.
+Metin anahtarı `/run/secrets/deepseek_api_key` dosyasından okunur. Anahtar
+repoya, `.env.example` dosyasına veya imaja konmaz. Farklı bir OpenAI uyumlu
+sağlayıcıya geçmek için yalnızca `AI_PROVIDER`, `AI_BASE_URL`, `TEXT_MODEL` ve
+gerekirse `AI_API_KEY_FILE` değiştirilir.
 
 ## Embedding
 
@@ -149,6 +149,8 @@ Embedding sağlayıcısı ve modeli ayrıca yapılandırılır:
 ```dotenv
 EMBEDDINGS_ENABLED=true
 EMBEDDINGS_PROVIDER=openrouter
+EMBEDDINGS_BASE_URL=https://openrouter.ai/api/v1
+EMBEDDINGS_API_KEY_FILE=/run/secrets/openrouter_api_key
 EMBEDDINGS_MODEL=qwen/qwen3-embedding-8b
 EMBEDDINGS_DIMENSIONS=1536
 EMBEDDINGS_ALLOW_TRUNCATE=false
@@ -168,8 +170,9 @@ EMBEDDINGS_API_KEY_FILE=/run/secrets/embeddings_api_key
 EMBEDDINGS_MODEL=text-embedding-3-small
 ```
 
-`EMBEDDINGS_PROVIDER` verilmezse metin sağlayıcısı kullanılır. Aynı sağlayıcı
-kullanıldığında embedding anahtarı verilmezse `AI_API_KEY` kullanılır.
+Metin ve embedding farklı sağlayıcılarda olduğunda anahtarları ayrı tutun.
+`EMBEDDINGS_API_KEY_FILE` verilmezse ve iki taraf aynı sağlayıcıdaysa `AI_API_KEY`
+kullanılır.
 
 ## Desteklenen özellikler
 
@@ -190,7 +193,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements-dev.txt
 cp .env.example .env
-# .env içine AI_API_KEY veya AI_API_KEY_FILE yazın
+# .env içine AI_API_KEY_FILE ve EMBEDDINGS_API_KEY_FILE yollarını yazın
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
@@ -199,11 +202,12 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```bash
 docker build -t odoo-ai-gateway:local .
 docker run --rm -p 127.0.0.1:8000:8000 \
-  -e AI_PROVIDER=openrouter \
+  -e AI_PROVIDER=deepseek \
   -e AI_API_KEY=... \
-  -e TEXT_MODEL=deepseek/deepseek-chat \
+  -e TEXT_MODEL=deepseek-chat \
   -e EMBEDDINGS_ENABLED=true \
   -e EMBEDDINGS_PROVIDER=openrouter \
+  -e EMBEDDINGS_API_KEY=... \
   -e EMBEDDINGS_MODEL=qwen/qwen3-embedding-8b \
   -e EMBEDDINGS_DIMENSIONS=1536 \
   odoo-ai-gateway:local
@@ -237,8 +241,9 @@ ContainerName=myodoo-ai-gateway
 Image=localhost/myodoo-ai-gateway:local
 Network=myodoo-internal
 NetworkAlias=odoo-ai-gateway
-EnvironmentFile=%h/services/myodoo-ai-gateway/gateway.env
-Volume=%h/services/myodoo/secrets/ai_api_key:/run/secrets/ai_api_key:ro,Z
+EnvironmentFile=%h/services/odoo-ai-gateway-runtime/gateway.env
+Volume=%h/services/myodoo/secrets/deepseek_api_key:/run/secrets/deepseek_api_key:ro,Z
+Volume=%h/services/myodoo/secrets/openrouter_api_key:/run/secrets/openrouter_api_key:ro,Z
 User=1005:1005
 UserNS=keep-id
 
@@ -298,9 +303,10 @@ curl -s http://127.0.0.1:8000/api/odoo_ai/1/get_embeddings \
 
 ## Güvenlik notları
 
-- API anahtarı yalnızca `/run/secrets/ai_api_key` üzerinden okunur.
-- Rootless Podman'de secret dosyası `odoo:odoo 640` olabilir; container
-  `UserNS=keep-id` ile host `odoo` grubuna eşlenir.
+- Metin anahtarı `/run/secrets/deepseek_api_key`, embedding anahtarı
+  `/run/secrets/openrouter_api_key` üzerinden okunur.
+- Rootless Podman'de secret dosyaları `odoo:odoo 640` olabilir; container
+  `User=1005:1005` + `UserNS=keep-id` ile host `odoo` kullanıcısına eşlenir.
 - Container dışarıya port açmaz; yalnızca `myodoo-internal` ağından erişilir.
 - Odoo'nun gönderdiği `account_token` ve `dbuuid` gateway tarafından kullanılmaz.
 - Promptlarda müşteri/şirket verisi bulunabilir. OpenRouter/DeepSeek'e veri

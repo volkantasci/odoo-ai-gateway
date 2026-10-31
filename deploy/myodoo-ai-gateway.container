@@ -8,8 +8,9 @@ ContainerName=myodoo-ai-gateway
 Image=localhost/myodoo-ai-gateway:local
 Network=myodoo-internal
 NetworkAlias=odoo-ai-gateway
-EnvironmentFile=%h/services/myodoo-ai-gateway/gateway.env
-Volume=%h/services/myodoo/secrets/ai_api_key:/run/secrets/ai_api_key:ro,Z
+EnvironmentFile=%h/services/odoo-ai-gateway-runtime/gateway.env
+Volume=%h/services/myodoo/secrets/deepseek_api_key:/run/secrets/deepseek_api_key:ro,Z
+Volume=%h/services/myodoo/secrets/openrouter_api_key:/run/secrets/openrouter_api_key:ro,Z
 User=1005:1005
 UserNS=keep-id
 
