@@ -6,8 +6,8 @@ from app.main import create_app
 
 def make_app():
     settings = Settings(
-        deepseek_api_key="test-key",
-        deepseek_api_key_file=None,
+        api_key="test-key",
+        api_key_file=None,
         odoo_webhook_base_url="http://odoo.test",
     )
     return create_app(settings)
@@ -20,7 +20,7 @@ def test_healthz():
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "ok"
-    assert body["deepseek_configured"] is True
+    assert body["api_key_configured"] is True
 
 
 def test_sync_completion_jsonrpc():
@@ -87,3 +87,49 @@ def test_async_requires_secret():
         )
     assert response.status_code == 200
     assert response.json()["error"]["data"]["name"] == "BadRequest"
+
+
+def test_embedding_dimensions_and_model_endpoint():
+    settings = Settings(
+        api_key="test-key",
+        api_key_file=None,
+        provider="openrouter",
+        text_model="deepseek/deepseek-chat",
+        embeddings_enabled=True,
+        embeddings_provider="openrouter",
+        embeddings_model="qwen/qwen3-embedding-8b",
+        embeddings_dimensions=1536,
+    )
+    app = create_app(settings)
+
+    class FakeEmbeddings:
+        async def embeddings(self, inputs):
+            return [[0.01] * 1536 for _ in inputs]
+
+        async def close(self):
+            return None
+
+    with TestClient(app) as client:
+        app.state.service.embeddings_client = FakeEmbeddings()
+        model_response = client.post(
+            "/api/odoo_ai/1/get_default_embedding_model",
+            json={"jsonrpc": "2.0", "method": "call", "id": "m", "params": {}},
+        )
+        assert model_response.json()["result"] == "qwen/qwen3-embedding-8b"
+
+        response = client.post(
+            "/api/odoo_ai/1/get_embeddings",
+            json={
+                "jsonrpc": "2.0",
+                "method": "call",
+                "id": "e",
+                "params": {
+                    "input": [{"title": "Test", "content": "Merhaba"}],
+                    "model": "qwen/qwen3-embedding-8b",
+                    "mode": "document",
+                },
+            },
+        )
+        body = response.json()
+        assert body["result"]["embeddings"][0][0] == 0.01
+        assert len(body["result"]["embeddings"][0]) == 1536

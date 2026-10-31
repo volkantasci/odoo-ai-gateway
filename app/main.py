@@ -40,9 +40,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.service = GatewayService(runtime_settings)
         app.state.tasks = set()
         _logger.info(
-            "Gateway başladı: provider=deepseek model=%s embeddings=%s transcription=%s",
-            runtime_settings.deepseek_model,
+            "Gateway başladı: provider=%s model=%s embeddings=%s/%s transcription=%s",
+            runtime_settings.provider_name,
+            runtime_settings.text_model,
             runtime_settings.embeddings_enabled,
+            runtime_settings.embeddings_model,
             runtime_settings.transcription_enabled,
         )
         try:
@@ -110,10 +112,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def healthz() -> dict[str, Any]:
         return {
             "status": "ok",
-            "provider": "deepseek-compatible",
-            "model": runtime_settings.deepseek_model,
-            "deepseek_configured": bool(runtime_settings.deepseek_key),
+            "provider": runtime_settings.provider_name,
+            "model": runtime_settings.text_model,
+            "api_key_configured": bool(runtime_settings.chat_api_key),
             "embeddings_enabled": runtime_settings.embeddings_enabled,
+            "embeddings_provider": runtime_settings.embeddings_provider_name,
+            "embeddings_model": runtime_settings.embeddings_model,
+            "embeddings_dimensions": runtime_settings.embeddings_dimensions,
             "transcription_enabled": runtime_settings.transcription_enabled,
             "image_generation_enabled": runtime_settings.image_generation_enabled,
         }

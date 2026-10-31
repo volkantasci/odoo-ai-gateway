@@ -9,7 +9,7 @@ from app.protocol import (
 
 
 def settings() -> Settings:
-    return Settings(deepseek_api_key="test", deepseek_api_key_file=None)
+    return Settings(api_key="test", api_key_file=None)
 
 
 def test_odoo_user_message_to_openai():

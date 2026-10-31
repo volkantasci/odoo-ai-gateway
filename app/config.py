@@ -3,8 +3,14 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import SecretStr
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_PROVIDER_BASE_URLS = {
+    "deepseek": "https://api.deepseek.com/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+    "openai": "https://api.openai.com/v1",
+}
 
 
 class Settings(BaseSettings):
@@ -20,17 +26,33 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
+        populate_by_name=True,
     )
 
     app_name: str = "odoo-ai-gateway"
     log_level: str = "INFO"
     log_prompts: bool = False
 
-    deepseek_api_key: SecretStr | None = None
-    deepseek_api_key_file: str | None = "/run/secrets/deepseek_api_key"
-    deepseek_base_url: str = "https://api.deepseek.com/v1"
-    deepseek_model: str = "deepseek-chat"
-    deepseek_reasoning_model: str | None = "deepseek-reasoner"
+    # ------------------------------------------------------------------
+    # Text provider
+    # ------------------------------------------------------------------
+    provider: str = Field(
+        "deepseek", validation_alias=AliasChoices("AI_PROVIDER", "PROVIDER")
+    )
+    api_key: SecretStr | None = Field(
+        None, validation_alias=AliasChoices("AI_API_KEY", "API_KEY")
+    )
+    api_key_file: str | None = Field(
+        None, validation_alias=AliasChoices("AI_API_KEY_FILE", "API_KEY_FILE")
+    )
+    base_url: str | None = Field(
+        None, validation_alias=AliasChoices("AI_BASE_URL", "BASE_URL")
+    )
+    text_model: str = "deepseek-chat"
+    text_reasoning_model: str | None = "deepseek-reasoner"
+    openrouter_referer: str | None = None
+    openrouter_title: str | None = None
+
     request_timeout_seconds: float = 180.0
     connect_timeout_seconds: float = 10.0
     max_tokens: int = 4096
@@ -44,21 +66,31 @@ class Settings(BaseSettings):
     callback_timeout_seconds: float = 30.0
     callback_retries: int = 3
 
-    # DeepSeek is text-only.  These optional OpenAI-compatible companions can
-    # be enabled independently when the deployment needs RAG/voice features.
+    # ------------------------------------------------------------------
+    # Embeddings (optional, independent provider is supported)
+    # ------------------------------------------------------------------
     embeddings_enabled: bool = False
-    embeddings_base_url: str = "https://api.openai.com/v1"
+    embeddings_provider: str | None = None
+    embeddings_base_url: str | None = None
     embeddings_api_key: SecretStr | None = None
     embeddings_api_key_file: str | None = None
-    embeddings_model: str = "text-embedding-3-small"
+    embeddings_model: str = "qwen/qwen3-embedding-8b"
+    embeddings_dimensions: int = 1536
+    embeddings_allow_truncate: bool = False
+    embeddings_input_type: str | None = None
 
+    # ------------------------------------------------------------------
+    # Optional OpenAI-compatible features
+    # ------------------------------------------------------------------
     transcription_enabled: bool = False
+    transcription_provider: str = "openai"
     transcription_base_url: str = "https://api.openai.com/v1"
     transcription_api_key: SecretStr | None = None
     transcription_api_key_file: str | None = None
     transcription_model: str = "whisper-1"
 
     image_generation_enabled: bool = False
+    image_provider: str = "openai"
     image_base_url: str = "https://api.openai.com/v1"
     image_api_key: SecretStr | None = None
     image_api_key_file: str | None = None
@@ -77,26 +109,75 @@ class Settings(BaseSettings):
         value = secret_path.read_text(encoding="utf-8").strip()
         return value or None
 
-    @property
-    def deepseek_key(self) -> str | None:
-        if self.deepseek_api_key:
-            return self.deepseek_api_key.get_secret_value()
-        return self._read_secret_file(self.deepseek_api_key_file)
+    @staticmethod
+    def _normalize_provider(provider: str | None) -> str:
+        value = (provider or "deepseek").strip().lower()
+        aliases = {
+            "open-router": "openrouter",
+            "open_router": "openrouter",
+            "openai-compatible": "openai_compatible",
+            "openai_compatible": "openai_compatible",
+        }
+        return aliases.get(value, value)
 
     @property
-    def embeddings_key(self) -> str | None:
+    def provider_name(self) -> str:
+        return self._normalize_provider(self.provider)
+
+    @property
+    def chat_api_key(self) -> str | None:
+        if self.api_key:
+            return self.api_key.get_secret_value()
+        return self._read_secret_file(self.api_key_file)
+
+    @property
+    def chat_base_url(self) -> str:
+        if self.base_url:
+            return self.base_url.rstrip("/")
+        default = _PROVIDER_BASE_URLS.get(self.provider_name)
+        if not default:
+            raise ValueError(
+                f"AI_PROVIDER={self.provider!r} için AI_BASE_URL zorunludur."
+            )
+        return default
+
+    @property
+    def embeddings_provider_name(self) -> str:
+        return self._normalize_provider(self.embeddings_provider or self.provider)
+
+    @property
+    def embeddings_api_key_effective(self) -> str | None:
         if self.embeddings_api_key:
             return self.embeddings_api_key.get_secret_value()
-        return self._read_secret_file(self.embeddings_api_key_file)
+        from_embedding_file = self._read_secret_file(self.embeddings_api_key_file)
+        if from_embedding_file:
+            return from_embedding_file
+        if self.embeddings_provider_name == self.provider_name:
+            return self.chat_api_key
+        return None
 
     @property
-    def transcription_key(self) -> str | None:
+    def embeddings_base_url_effective(self) -> str:
+        if self.embeddings_base_url:
+            return self.embeddings_base_url.rstrip("/")
+        if self.embeddings_provider_name == self.provider_name:
+            return self.chat_base_url
+        default = _PROVIDER_BASE_URLS.get(self.embeddings_provider_name)
+        if not default:
+            raise ValueError(
+                f"EMBEDDINGS_PROVIDER={self.embeddings_provider!r} için "
+                "EMBEDDINGS_BASE_URL zorunludur."
+            )
+        return default
+
+    @property
+    def transcription_api_key_effective(self) -> str | None:
         if self.transcription_api_key:
             return self.transcription_api_key.get_secret_value()
         return self._read_secret_file(self.transcription_api_key_file)
 
     @property
-    def image_key(self) -> str | None:
+    def image_api_key_effective(self) -> str | None:
         if self.image_api_key:
             return self.image_api_key.get_secret_value()
         return self._read_secret_file(self.image_api_key_file)

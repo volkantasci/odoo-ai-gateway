@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import time
 from typing import Any
 
@@ -20,38 +21,64 @@ from .protocol import (
     openai_response_to_odoo,
     parts_to_text,
 )
-from .provider import DeepSeekClient, OpenAICompatibleClient
+from .provider import ChatClient, OpenAICompatibleClient
 
 _logger = logging.getLogger(__name__)
+
+
+def _openrouter_headers(settings: Settings, provider: str) -> dict[str, str]:
+    if provider != "openrouter":
+        return {}
+    headers: dict[str, str] = {}
+    if settings.openrouter_referer:
+        headers["HTTP-Referer"] = settings.openrouter_referer
+    if settings.openrouter_title:
+        headers["X-OpenRouter-Title"] = settings.openrouter_title
+    return headers
+
+
+def _normalize(vector: list[float]) -> list[float]:
+    norm = math.sqrt(sum(float(value) ** 2 for value in vector))
+    if not norm:
+        return vector
+    return [float(value) / norm for value in vector]
 
 
 class GatewayService:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self.chat = DeepSeekClient(settings)
+        self.chat = ChatClient(settings)
         self.embeddings_client: OpenAICompatibleClient | None = None
         self.transcription_client: OpenAICompatibleClient | None = None
         self.image_client: OpenAICompatibleClient | None = None
+
         if settings.embeddings_enabled:
+            provider = settings.embeddings_provider_name
             self.embeddings_client = OpenAICompatibleClient(
-                base_url=settings.embeddings_base_url,
-                api_key=settings.embeddings_key,
+                provider=provider,
+                base_url=settings.embeddings_base_url_effective,
+                api_key=settings.embeddings_api_key_effective,
                 model=settings.embeddings_model,
                 timeout=settings.request_timeout_seconds,
                 connect_timeout=settings.connect_timeout_seconds,
+                extra_headers=_openrouter_headers(settings, provider),
+                dimensions=settings.embeddings_dimensions,
+                input_type=settings.embeddings_input_type,
             )
         if settings.transcription_enabled:
             self.transcription_client = OpenAICompatibleClient(
+                provider=settings.transcription_provider,
                 base_url=settings.transcription_base_url,
-                api_key=settings.transcription_key,
+                api_key=settings.transcription_api_key_effective,
                 model=settings.transcription_model,
                 timeout=settings.request_timeout_seconds,
                 connect_timeout=settings.connect_timeout_seconds,
             )
         if settings.image_generation_enabled:
             self.image_client = OpenAICompatibleClient(
+                provider=settings.image_provider,
                 base_url=settings.image_base_url,
-                api_key=settings.image_key,
+                api_key=settings.image_api_key_effective,
                 model=settings.image_model,
                 timeout=settings.request_timeout_seconds,
                 connect_timeout=settings.connect_timeout_seconds,
@@ -81,18 +108,24 @@ class GatewayService:
                 # the request-level JSON-mode hint.
                 if exc.status_code == 400 and payload.pop("response_format", None):
                     _logger.warning(
-                        "Sağlayıcı response_format desteklemedi; JSON istemiyle tekrar deneniyor."
+                        "Sağlayıcı response_format desteklemedi; JSON istemiyle "
+                        "tekrar deneniyor."
                     )
                     response = await self.chat.chat_completion(payload, timeout=timeout)
                 else:
                     raise
-            assistant = openai_response_to_odoo(response, model=payload["model"])
+            assistant = openai_response_to_odoo(
+                response,
+                model=payload["model"],
+                provider=self.settings.provider_name,
+            )
 
         _logger.info(
-            "completion usage=%r model=%r tools=%d duration=%.2fs",
+            "completion provider=%s usage=%r model=%r tools=%d duration=%.2fs",
+            self.settings.provider_name,
             params.get("usage"),
-            (params.get("boost_reasoning") and self.settings.deepseek_reasoning_model)
-            or self.settings.deepseek_model,
+            (params.get("boost_reasoning") and self.settings.text_reasoning_model)
+            or self.settings.text_model,
             len(params.get("tools") or []),
             time.monotonic() - started,
         )
@@ -184,7 +217,10 @@ class GatewayService:
                     "metadata": {"aspect_ratio": aspect},
                 },
             ],
-            "provider_metadata": {"gateway": "odoo-ai-gateway", "provider": "image"},
+            "provider_metadata": {
+                "gateway": "odoo-ai-gateway",
+                "provider": self.settings.image_provider,
+            },
         }
 
     @staticmethod
@@ -200,24 +236,22 @@ class GatewayService:
     async def default_embedding_model(self) -> str:
         if not self.embeddings_client:
             raise UnsupportedFeature(
-                "DeepSeek embedding API sunmuyor. "
-                "EMBEDDINGS_ENABLED=true ve OpenAI uyumlu bir embedding sağlayıcısı gerekir."
+                "Embedding hizmeti bu gateway'de etkin değil. "
+                "EMBEDDINGS_ENABLED=true ve geçerli bir sağlayıcı yapılandırması gerekir."
             )
         return self.settings.embeddings_model
 
     async def supported_embedding_models(self) -> list[str]:
         if not self.embeddings_client:
             raise UnsupportedFeature(
-                "DeepSeek embedding API sunmuyor. "
-                "EMBEDDINGS_ENABLED=true ve OpenAI uyumlu bir embedding sağlayıcısı gerekir."
+                "Embedding hizmeti bu gateway'de etkin değil. "
+                "EMBEDDINGS_ENABLED=true ve geçerli bir sağlayıcı yapılandırması gerekir."
             )
         return [self.settings.embeddings_model]
 
     async def embeddings(self, params: dict[str, Any]) -> dict[str, Any]:
         if not self.embeddings_client:
-            raise UnsupportedFeature(
-                "Embedding hizmeti bu gateway'de etkin değil."
-            )
+            raise UnsupportedFeature("Embedding hizmeti bu gateway'de etkin değil.")
         raw_input = params.get("input")
         if not isinstance(raw_input, list) or not raw_input:
             raise BadRequest("get_embeddings için input listesi zorunludur.")
@@ -228,17 +262,45 @@ class GatewayService:
             elif isinstance(item, dict):
                 title = item.get("title") or ""
                 content = item.get("content") or ""
-                inputs.append(parts_to_text([{"type": "text", "text": f"{title}\n{content}"}]))
+                inputs.append(
+                    parts_to_text(
+                        [{"type": "text", "text": f"{title}\n{content}"}]
+                    )
+                )
             else:
                 inputs.append(parts_to_text(item))
+
         vectors = await self.embeddings_client.embeddings(inputs)
+        expected = self.settings.embeddings_dimensions
+        if expected:
+            normalized: list[list[float]] = []
+            for vector in vectors:
+                if len(vector) == expected:
+                    normalized.append(vector)
+                elif self.settings.embeddings_allow_truncate and len(vector) > expected:
+                    normalized.append(_normalize(vector[:expected]))
+                else:
+                    raise ProviderError(
+                        f"Embedding boyutu {len(vector)}, Odoo'nun beklediği "
+                        f"{expected} ile uyuşmuyor. EMBEDDINGS_DIMENSIONS değerini "
+                        "kontrol edin."
+                    )
+            vectors = normalized
+        _logger.info(
+            "embeddings provider=%s model=%s inputs=%d dimensions=%s",
+            self.settings.embeddings_provider_name,
+            self.settings.embeddings_model,
+            len(inputs),
+            expected,
+        )
         return {"embeddings": vectors}
 
     async def transcription(self, params: dict[str, Any]) -> dict[str, Any]:
         if not self.transcription_client:
             raise UnsupportedFeature(
-                "DeepSeek ses transkripsiyonu sunmuyor. "
-                "TRANSCRIPTION_ENABLED=true ve OpenAI uyumlu bir Whisper sağlayıcısı gerekir."
+                "Transkripsiyon bu gateway'de etkin değil. "
+                "TRANSCRIPTION_ENABLED=true ve OpenAI uyumlu bir Whisper "
+                "sağlayıcısı gerekir."
             )
         audio = params.get("audio")
         if not audio:
@@ -256,7 +318,7 @@ class GatewayService:
 
     async def realtime_session_token(self) -> dict[str, Any]:
         raise UnsupportedFeature(
-            "DeepSeek gerçek zamanlı ses oturumu sunmuyor. "
+            "Gerçek zamanlı ses oturumu bu gateway'de desteklenmiyor. "
             "Bu özellik için OpenAI Realtime uyumlu ayrı bir sağlayıcı gerekir."
         )
 

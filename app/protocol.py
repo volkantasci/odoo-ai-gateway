@@ -231,8 +231,9 @@ def build_completion_request(
     """Build a DeepSeek/OpenAI-compatible chat completion request."""
     if params.get("image_generation"):
         raise UnsupportedFeature(
-            "DeepSeek metin modeli görsel üretemiyor. "
-            "Görsel üretimi için ayrı bir OpenAI uyumlu sağlayıcı yapılandırın."
+            "Seçili metin modeli görsel üretemiyor. "
+            "Görsel üretimi için IMAGE_GENERATION_ENABLED ve OpenAI uyumlu "
+            "bir görsel sağlayıcısı yapılandırın."
         )
 
     instructions = params.get("instructions") or ""
@@ -254,13 +255,9 @@ def build_completion_request(
         )
     messages.extend(odoo_messages_to_openai(params.get("messages") or []))
 
-    model = settings.deepseek_model
-    if (
-        params.get("boost_reasoning")
-        and settings.deepseek_reasoning_model
-        and not tools
-    ):
-        model = settings.deepseek_reasoning_model
+    model = settings.text_model
+    if params.get("boost_reasoning") and settings.text_reasoning_model and not tools:
+        model = settings.text_reasoning_model
 
     payload: dict[str, Any] = {
         "model": model,
@@ -333,6 +330,7 @@ def openai_response_to_odoo(
     response: dict[str, Any],
     *,
     model: str,
+    provider: str = "openai-compatible",
 ) -> dict[str, Any]:
     choices = response.get("choices") or []
     if not choices:
@@ -344,7 +342,7 @@ def openai_response_to_odoo(
         "content": _content_from_openai(message),
         "provider_metadata": {
             "gateway": "odoo-ai-gateway",
-            "provider": "deepseek-compatible",
+            "provider": provider,
             "model": model,
             "finish_reason": choice.get("finish_reason"),
             "usage": response.get("usage") or {},

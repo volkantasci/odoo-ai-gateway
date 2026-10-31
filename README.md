@@ -1,11 +1,12 @@
 # Odoo AI Gateway
 
-Odoo 20 Enterprise ile DeepSeek (veya OpenAI uyumlu başka bir sağlayıcı) arasında
-çalışan, JSON-RPC tabanlı bir AI gateway.
+Odoo 20 Enterprise ile OpenRouter, DeepSeek veya OpenAI uyumlu başka bir
+sağlayıcı arasında çalışan, JSON-RPC tabanlı AI gateway.
 
 Amaç: Odoo'nun yerleşik `ai` modülünün Odoo IAP AI servisine gönderdiği istekleri
 kendi altyapımızda karşılamak; promptları Odoo'dan almak, model çağrısını bu
-serviste yapmak ve sonucu Odoo'ya geri vermek.
+serviste yapmak ve sonucu Odoo'ya geri vermek. Metin ve embedding sağlayıcıları
+birbirinden bağımsız yapılandırılabilir.
 
 ## Neden ayrı bir gateway?
 
@@ -42,7 +43,8 @@ Odoo istemcisi `iap_tools.iap_jsonrpc` kullanır. İstek gövdesi JSON-RPC 2.0'd
 | `POST /api/odoo_ai/1/get_supported_embedding_models` | Odoo → gateway | Desteklenen embedding modelleri |
 | `POST /api/odoo_ai/1/get_embeddings` | Odoo → gateway | Vektör üretimi |
 | `POST /api/odoo_ai/1/get_transcription` | Odoo → gateway | Ses transkripsiyonu |
-| `POST /api/odoo_ai/1/get_realtime_session_token` | Odoo → gateway | Realtime ses oturumu (DeepSeek'te yok) |
+| `POST /api/odoo_ai/1/get_realtime_session_token` | Odoo → gateway | Realtime ses oturumu |
+| `POST /api/odoo_ai/1/report_realtime_session_usage` | Odoo → gateway | Realtime kullanım bildirimi |
 | `POST /ai/completion_result_ready` | gateway → Odoo | İmzalı asenkron sonuç callback'i |
 
 ### Completion isteği
@@ -122,20 +124,62 @@ Callback gövdesi:
 }
 ```
 
+## Sağlayıcı ve model yapılandırması
+
+Metin sağlayıcısı `AI_PROVIDER`, metin modeli `TEXT_MODEL` ile değiştirilir.
+OpenRouter örneği:
+
+```dotenv
+AI_PROVIDER=openrouter
+AI_API_KEY_FILE=/run/secrets/ai_api_key
+AI_BASE_URL=https://openrouter.ai/api/v1
+TEXT_MODEL=deepseek/deepseek-chat
+TEXT_REASONING_MODEL=deepseek/deepseek-r1
+OPENROUTER_REFERER=https://myodoo.voslo.co
+OPENROUTER_TITLE=Voslo Odoo AI
+```
+
+OpenRouter API anahtarı `/run/secrets/ai_api_key` dosyasından okunur. Anahtar
+repoya, `.env.example` dosyasına veya imaja konmaz.
+
+## Embedding
+
+Embedding sağlayıcısı ve modeli ayrıca yapılandırılır:
+
+```dotenv
+EMBEDDINGS_ENABLED=true
+EMBEDDINGS_PROVIDER=openrouter
+EMBEDDINGS_MODEL=qwen/qwen3-embedding-8b
+EMBEDDINGS_DIMENSIONS=1536
+EMBEDDINGS_ALLOW_TRUNCATE=false
+```
+
+Odoo'nun `ai.embedding` vektör alanı **1536** boyutludur. `qwen/qwen3-embedding-8b`
+doğal olarak 4096 boyut üretir; OpenRouter'a `dimensions: 1536` gönderilerek
+MRL/Matryoshka truncation uygulanır. Gateway ayrıca yanıt boyutunu doğrular ve
+beklenmeyen bir boyut gelirse açık hata üretir.
+
+Embedding için farklı bir sağlayıcı kullanılacaksa:
+
+```dotenv
+EMBEDDINGS_PROVIDER=openai
+EMBEDDINGS_BASE_URL=https://api.openai.com/v1
+EMBEDDINGS_API_KEY_FILE=/run/secrets/embeddings_api_key
+EMBEDDINGS_MODEL=text-embedding-3-small
+```
+
+`EMBEDDINGS_PROVIDER` verilmezse metin sağlayıcısı kullanılır. Aynı sağlayıcı
+kullanıldığında embedding anahtarı verilmezse `AI_API_KEY` kullanılır.
+
 ## Desteklenen özellikler
 
-- DeepSeek `deepseek-chat` ile metin completions
+- OpenRouter, DeepSeek veya OpenAI uyumlu metin completions
 - OpenAI uyumlu tool/function calling
 - `schema` verildiğinde JSON modu (sağlayıcı desteklemezse bir kez normal moda düşer)
 - Senkron ve webhook tabanlı asenkron akış
-- Opsiyonel OpenAI uyumlu embedding sağlayıcısı
+- OpenRouter `qwen/qwen3-embedding-8b` dahil OpenAI uyumlu embedding
 - Opsiyonel OpenAI uyumlu Whisper transkripsiyon sağlayıcısı
 - Opsiyonel OpenAI uyumlu görsel üretimi
-
-DeepSeek'in kendisi embedding, görsel üretimi veya gerçek zamanlı ses API'si
-sunmadığı için bu özellikler varsayılan olarak kapalıdır. Odoo'nun doküman/RAG,
-görsel üretimi ve canlı transkripsiyon özellikleri için ayrıca OpenAI uyumlu bir
-sağlayıcı yapılandırılmalıdır.
 
 ## Kurulum
 
@@ -146,7 +190,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements-dev.txt
 cp .env.example .env
-# .env içine DEEPSEEK_API_KEY yazın
+# .env içine AI_API_KEY veya AI_API_KEY_FILE yazın
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
@@ -155,7 +199,13 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```bash
 docker build -t odoo-ai-gateway:local .
 docker run --rm -p 127.0.0.1:8000:8000 \
-  -e DEEPSEEK_API_KEY=... \
+  -e AI_PROVIDER=openrouter \
+  -e AI_API_KEY=... \
+  -e TEXT_MODEL=deepseek/deepseek-chat \
+  -e EMBEDDINGS_ENABLED=true \
+  -e EMBEDDINGS_PROVIDER=openrouter \
+  -e EMBEDDINGS_MODEL=qwen/qwen3-embedding-8b \
+  -e EMBEDDINGS_DIMENSIONS=1536 \
   odoo-ai-gateway:local
 ```
 
@@ -176,8 +226,6 @@ container'ı `myodoo-internal` ağındadır ve dışarıya port açmaz.
 
 ## Podman quadlet
 
-Örnek unit:
-
 ```ini
 [Unit]
 Description=Odoo AI Gateway
@@ -189,11 +237,9 @@ ContainerName=myodoo-ai-gateway
 Image=localhost/myodoo-ai-gateway:local
 Network=myodoo-internal
 NetworkAlias=odoo-ai-gateway
-Environment=DEEPSEEK_API_KEY_FILE=/run/secrets/deepseek_api_key
-Environment=DEEPSEEK_BASE_URL=https://api.deepseek.com/v1
-Environment=DEEPSEEK_MODEL=deepseek-chat
-Environment=ODOO_WEBHOOK_BASE_URL=http://myodoo-web:8069
-Volume=%h/services/myodoo/secrets/deepseek_api_key:/run/secrets/deepseek_api_key:ro,Z
+EnvironmentFile=%h/services/myodoo-ai-gateway/gateway.env
+Volume=%h/services/myodoo/secrets/ai_api_key:/run/secrets/ai_api_key:ro,Z
+User=1005:1005
 UserNS=keep-id
 
 [Service]
@@ -204,6 +250,7 @@ RestartSec=5
 WantedBy=default.target
 ```
 
+`gateway.env` içeriği `deploy/gateway.env.example` dosyasından kopyalanır.
 `myodoo-web` ile aynı `myodoo-internal` ağında olmalıdır. Dışarıya publish port
 verilmemelidir.
 
@@ -232,21 +279,40 @@ curl -s http://127.0.0.1:8000/api/odoo_ai/1/get_completions_sync \
   }' | python3 -m json.tool
 ```
 
+Embedding smoke test:
+
+```bash
+curl -s http://127.0.0.1:8000/api/odoo_ai/1/get_embeddings \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "jsonrpc":"2.0",
+    "method":"call",
+    "id":"emb-1",
+    "params":{
+      "input":[{"title":"Test","content":"Merhaba dünya"}],
+      "model":"qwen/qwen3-embedding-8b",
+      "mode":"document"
+    }
+  }' | python3 -m json.tool
+```
+
 ## Güvenlik notları
 
-- API anahtarı yalnızca `/run/secrets/deepseek_api_key` üzerinden okunur.
+- API anahtarı yalnızca `/run/secrets/ai_api_key` üzerinden okunur.
 - Rootless Podman'de secret dosyası `odoo:odoo 640` olabilir; container
   `UserNS=keep-id` ile host `odoo` grubuna eşlenir.
 - Container dışarıya port açmaz; yalnızca `myodoo-internal` ağından erişilir.
 - Odoo'nun gönderdiği `account_token` ve `dbuuid` gateway tarafından kullanılmaz.
-- Promptlarda müşteri/şirket verisi bulunabilir. DeepSeek'e veri göndermeden önce
-  veri işleme ve KVKK/GDPR gereksinimlerini değerlendirin.
+- Promptlarda müşteri/şirket verisi bulunabilir. OpenRouter/DeepSeek'e veri
+  göndermeden önce veri işleme ve KVKK/GDPR gereksinimlerini değerlendirin.
 - `LOG_PROMPTS=true` üretimde kullanılmamalıdır.
 
 ## Bilinen sınırlar
 
-- DeepSeek tool calling desteği model sürümüne göre değişebilir; gateway OpenAI
-  uyumlu tool şemasını kullanır.
-- DeepSeek görsel, embedding ve realtime ses sunmaz.
+- Tool calling desteği seçilen modele göre değişebilir; gateway OpenAI uyumlu
+  tool şemasını kullanır.
+- OpenRouter üzerinden seçilen modelin bağlam sınırı ve fiyatlandırması modele bağlıdır.
+- DeepSeek'in kendisi embedding, görsel üretimi veya realtime ses sunmaz; bu
+  özellikler için ayrı sağlayıcı gerekir.
 - Odoo AI'nın web grounding ve bazı agentic özellikleri sağlayıcıya bağlıdır.
 - Gateway tek instance'tır; çoklu replica için paylaşımlı kuyruk/idempotency gerekir.
