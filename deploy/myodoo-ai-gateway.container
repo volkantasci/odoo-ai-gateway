@@ -1,0 +1,24 @@
+[Unit]
+Description=Odoo AI Gateway for myodoo.voslo.co
+After=myodoo-internal-network.service
+Requires=myodoo-internal-network.service
+
+[Container]
+ContainerName=myodoo-ai-gateway
+Image=localhost/myodoo-ai-gateway:local
+Network=myodoo-internal
+NetworkAlias=odoo-ai-gateway
+Environment=DEEPSEEK_API_KEY_FILE=/run/secrets/deepseek_api_key
+Environment=DEEPSEEK_BASE_URL=https://api.deepseek.com/v1
+Environment=DEEPSEEK_MODEL=deepseek-chat
+Environment=ODOO_WEBHOOK_BASE_URL=http://myodoo-web:8069
+Environment=LOG_LEVEL=INFO
+Volume=%h/services/myodoo/secrets/deepseek_api_key:/run/secrets/deepseek_api_key:ro,Z
+UserNS=keep-id
+
+[Service]
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

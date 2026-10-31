@@ -1,0 +1,186 @@
+from __future__ import annotations
+
+import asyncio
+import copy
+import logging
+from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from .config import Settings, get_settings
+from .protocol import (
+    BadRequest,
+    GatewayError,
+    ProviderError,
+    jsonrpc_error,
+    jsonrpc_success,
+)
+from .service import GatewayService
+
+_logger = logging.getLogger("odoo_ai_gateway")
+
+
+def configure_logging(settings: Settings) -> None:
+    level = getattr(logging, settings.log_level.upper(), logging.INFO)
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    runtime_settings = settings or get_settings()
+    configure_logging(runtime_settings)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        app.state.service = GatewayService(runtime_settings)
+        app.state.tasks = set()
+        _logger.info(
+            "Gateway başladı: provider=deepseek model=%s embeddings=%s transcription=%s",
+            runtime_settings.deepseek_model,
+            runtime_settings.embeddings_enabled,
+            runtime_settings.transcription_enabled,
+        )
+        try:
+            yield
+        finally:
+            tasks = list(app.state.tasks)
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            await app.state.service.close()
+
+    app = FastAPI(
+        title="Odoo AI Gateway",
+        version="0.1.0",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=lifespan,
+    )
+
+    def service(request: Request) -> GatewayService:
+        return request.app.state.service
+
+    async def handle_jsonrpc(
+        request: Request,
+        handler: Callable[[GatewayService, dict[str, Any]], Awaitable[Any]],
+    ) -> JSONResponse:
+        request_id: Any = None
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise BadRequest("JSON-RPC gövdesi bir nesne olmalıdır.")
+            request_id = body.get("id")
+            if body.get("method") != "call":
+                raise BadRequest("Yalnızca JSON-RPC 'call' metodu destekleniyor.")
+            params = body.get("params") or {}
+            if not isinstance(params, dict):
+                raise BadRequest("JSON-RPC params alanı bir nesne olmalıdır.")
+            result = await handler(service(request), params)
+            return JSONResponse(jsonrpc_success(result, request_id))
+        except GatewayError as exc:
+            _logger.warning("JSON-RPC hatası: %s (%s)", exc.name, exc.message)
+            return JSONResponse(jsonrpc_error(exc, request_id))
+        except Exception as exc:  # noqa: BLE001 - Odoo needs a JSON-RPC error
+            _logger.exception("Beklenmeyen gateway hatası")
+            return JSONResponse(
+                jsonrpc_error(
+                    ProviderError(f"Gateway iç hatası: {type(exc).__name__}"),
+                    request_id,
+                )
+            )
+
+    async def schedule_completion(app: FastAPI, params: dict[str, Any]) -> dict[str, Any]:
+        if not params.get("request_uuid") or not params.get("webhook_secret"):
+            raise BadRequest("Asenkron istek için request_uuid ve webhook_secret zorunludur.")
+        task = asyncio.create_task(
+            app.state.service.complete_and_callback(copy.deepcopy(params))
+        )
+        app.state.tasks.add(task)
+        task.add_done_callback(app.state.tasks.discard)
+        return {}
+
+    @app.get("/healthz")
+    async def healthz() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "provider": "deepseek-compatible",
+            "model": runtime_settings.deepseek_model,
+            "deepseek_configured": bool(runtime_settings.deepseek_key),
+            "embeddings_enabled": runtime_settings.embeddings_enabled,
+            "transcription_enabled": runtime_settings.transcription_enabled,
+            "image_generation_enabled": runtime_settings.image_generation_enabled,
+        }
+
+    @app.get("/")
+    async def root() -> dict[str, str]:
+        return {"service": "odoo-ai-gateway", "status": "ok"}
+
+    @app.post("/api/odoo_ai/1/get_completions_sync")
+    async def get_completions_sync(request: Request) -> JSONResponse:
+        async def sync_handler(svc: GatewayService, params: dict[str, Any]) -> dict[str, Any]:
+            # Odoo's _get_completions() expects a {"result": assistant} object
+            # and then reads response["result"].
+            return {"result": await svc.complete(params)}
+
+        return await handle_jsonrpc(request, sync_handler)
+
+    @app.post("/api/odoo_ai/1/get_completions")
+    async def get_completions(request: Request) -> JSONResponse:
+        return await handle_jsonrpc(
+            request,
+            lambda svc, params: schedule_completion(request.app, params),
+        )
+
+    @app.post("/api/odoo_ai/1/get_default_embedding_model")
+    async def get_default_embedding_model(request: Request) -> JSONResponse:
+        return await handle_jsonrpc(
+            request,
+            lambda svc, params: svc.default_embedding_model(),
+        )
+
+    @app.post("/api/odoo_ai/1/get_supported_embedding_models")
+    async def get_supported_embedding_models(request: Request) -> JSONResponse:
+        return await handle_jsonrpc(
+            request,
+            lambda svc, params: svc.supported_embedding_models(),
+        )
+
+    @app.post("/api/odoo_ai/1/get_embeddings")
+    async def get_embeddings(request: Request) -> JSONResponse:
+        return await handle_jsonrpc(
+            request,
+            lambda svc, params: svc.embeddings(params),
+        )
+
+    @app.post("/api/odoo_ai/1/get_transcription")
+    async def get_transcription(request: Request) -> JSONResponse:
+        return await handle_jsonrpc(
+            request,
+            lambda svc, params: svc.transcription(params),
+        )
+
+    @app.post("/api/odoo_ai/1/get_realtime_session_token")
+    async def get_realtime_session_token(request: Request) -> JSONResponse:
+        return await handle_jsonrpc(
+            request,
+            lambda svc, params: svc.realtime_session_token(),
+        )
+
+    @app.post("/api/odoo_ai/1/report_realtime_session_usage")
+    async def report_realtime_session_usage(request: Request) -> JSONResponse:
+        return await handle_jsonrpc(
+            request,
+            lambda svc, params: svc.report_realtime_usage(),
+        )
+
+    return app
+
+
+app = create_app()
