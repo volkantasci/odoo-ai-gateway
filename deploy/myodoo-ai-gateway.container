@@ -11,6 +11,7 @@ NetworkAlias=odoo-ai-gateway
 EnvironmentFile=%h/services/odoo-ai-gateway-runtime/gateway.env
 Volume=%h/services/myodoo/secrets/deepseek_api_key:/run/secrets/deepseek_api_key:ro,Z
 Volume=%h/services/myodoo/secrets/openrouter_api_key:/run/secrets/openrouter_api_key:ro,Z
+Volume=%h/services/myodoo/secrets/datalab_api_key:/run/secrets/datalab_api_key:ro,Z
 User=1005:1005
 UserNS=keep-id
 

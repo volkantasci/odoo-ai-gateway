@@ -198,6 +198,55 @@ yanıtını Odoo'ya döndürür.
 > OpenRouter, ses istekleri için hesapta en az **$0.50** bakiye istiyor. Bakiye
 > yetersizse 402 döner; bu bir model/endpoint hatası değildir.
 
+## OCR ve fatura çıkarımı
+
+Odoo'nun `iap_extract` OCR istemcisi gateway'e yönlendirilebilir. Gateway:
+
+1. Belgeyi Datalab **Chandra 2 OCR** ile Markdown/layout metnine çevirir.
+2. OCR metnini DeepSeek'e verir.
+3. Fatura başlığı, satıcı/alıcı, vergi, para birimi, toplamlar ve tüm satırları
+   JSON olarak çıkarır.
+4. Sonucu Odoo'nun `iap_extract` sözleşmesine dönüştürür.
+
+```dotenv
+OCR_ENABLED=true
+DATALAB_API_KEY_FILE=/run/secrets/datalab_api_key
+DATALAB_BASE_URL=https://www.datalab.to
+DATALAB_OCR_MODE=balanced
+DATALAB_TIMEOUT_SECONDS=180
+ALLOW_INLINE_IMAGES=true
+```
+
+Odoo tarafında:
+
+```text
+iap_extract_endpoint = http://myodoo-ai-gateway:8000
+```
+
+Gateway'in OCR endpointleri:
+
+```text
+POST /api/extract/invoice/2/parse
+POST /api/extract/invoice/2/get_result
+POST /api/extract/invoice/2/validate
+```
+
+`parse` belgeyi kuyruğa alır; `get_result` Odoo tarafından poll edilir. Çıkarım
+sonucu Odoo'nun beklediği `supplier`, `client`, `invoice_id`, `date`,
+`due_date`, `total`, `subtotal`, `total_tax_amount`, `currency`, `VAT_Number`,
+`payment_ref`, `iban`, `invoice_lines` ve `full_text_annotation` alanlarını
+içerir. Tüm ham DeepSeek JSON'u ayrıca `extraction` anahtarında saklanır.
+
+> OCR işleri şimdilik gateway sürecinin belleğinde tutulur. Uzun vadeli/üretim
+> kullanımında Redis veya benzeri kalıcı bir kuyruk önerilir.
+
+## Görsel input (vision)
+
+`ALLOW_INLINE_IMAGES=true` olduğunda Odoo'nun `inline_data` parçaları OpenAI
+uyumlu `image_url` içeriğine dönüştürülür. DeepSeek'in görsel destekli modeli
+görsel ekleri doğrudan analiz edebilir. PDF'ler için OCR/Chandra hattı, görsel
+dosyalar için vision hattı kullanılabilir.
+
 ## Desteklenen özellikler
 
 - OpenRouter, DeepSeek veya OpenAI uyumlu metin completions
@@ -206,6 +255,9 @@ yanıtını Odoo'ya döndürür.
 - Senkron ve webhook tabanlı asenkron akış
 - OpenRouter `qwen/qwen3-embedding-8b` dahil OpenAI uyumlu embedding
 - OpenRouter üzerinden `microsoft/mai-transcribe-2` veya başka bir STT modeli
+- Datalab Chandra 2 OCR + DeepSeek fatura çıkarımı
+- Odoo `iap_extract` uyumlu parse/get_result/validate endpointleri
+- DeepSeek vision destekli görsel input
 - Opsiyonel OpenAI uyumlu görsel üretimi
 
 ## Kurulum
@@ -268,6 +320,7 @@ NetworkAlias=odoo-ai-gateway
 EnvironmentFile=%h/services/odoo-ai-gateway-runtime/gateway.env
 Volume=%h/services/myodoo/secrets/deepseek_api_key:/run/secrets/deepseek_api_key:ro,Z
 Volume=%h/services/myodoo/secrets/openrouter_api_key:/run/secrets/openrouter_api_key:ro,Z
+Volume=%h/services/myodoo/secrets/datalab_api_key:/run/secrets/datalab_api_key:ro,Z
 User=1005:1005
 UserNS=keep-id
 
@@ -327,8 +380,9 @@ curl -s http://127.0.0.1:8000/api/odoo_ai/1/get_embeddings \
 
 ## Güvenlik notları
 
-- Metin anahtarı `/run/secrets/deepseek_api_key`, embedding anahtarı
-  `/run/secrets/openrouter_api_key` üzerinden okunur.
+- Metin anahtarı `/run/secrets/deepseek_api_key`, embedding/STT anahtarı
+  `/run/secrets/openrouter_api_key`, OCR anahtarı `/run/secrets/datalab_api_key`
+  üzerinden okunur.
 - Rootless Podman'de secret dosyaları `odoo:odoo 640` olabilir; container
   `User=1005:1005` + `UserNS=keep-id` ile host `odoo` kullanıcısına eşlenir.
 - Container dışarıya port açmaz; yalnızca `myodoo-internal` ağından erişilir.

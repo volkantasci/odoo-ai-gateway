@@ -115,7 +115,26 @@ def _openai_tool_call(part: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def odoo_messages_to_openai(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _inline_image_part(part: dict[str, Any]) -> dict[str, Any] | None:
+    mimetype = str(part.get("mimetype") or "application/octet-stream")
+    if not mimetype.startswith("image/"):
+        return None
+    data = part.get("data")
+    if not data:
+        return None
+    data_text = data if isinstance(data, str) else as_text(data)
+    if data_text.startswith("data:"):
+        url = data_text
+    else:
+        url = f"data:{mimetype};base64,{data_text}"
+    return {"type": "image_url", "image_url": {"url": url}}
+
+
+def odoo_messages_to_openai(
+    messages: list[dict[str, Any]],
+    *,
+    allow_inline_images: bool = False,
+) -> list[dict[str, Any]]:
     """Translate Odoo's provider-neutral message parts to OpenAI messages."""
     converted: list[dict[str, Any]] = []
     for message in messages or []:
@@ -155,20 +174,32 @@ def odoo_messages_to_openai(messages: list[dict[str, Any]]) -> list[dict[str, An
             continue
 
         if role == "user":
-            text_parts: list[str] = []
+            content_parts: list[dict[str, Any]] = []
             tool_results: list[dict[str, Any]] = []
+            has_image = False
             for part in parts:
                 if not isinstance(part, dict):
-                    text_parts.append(as_text(part))
+                    content_parts.append({"type": "text", "text": as_text(part)})
                 elif part.get("type") == "tool_result":
                     tool_results.append(part)
                 elif part.get("type") == "text":
-                    text_parts.append(as_text(part.get("text")))
+                    content_parts.append(
+                        {"type": "text", "text": as_text(part.get("text"))}
+                    )
                 elif part.get("type") == "inline_data":
-                    mimetype = part.get("mimetype") or "application/octet-stream"
-                    text_parts.append(f"[Ek dosya: {mimetype}]")
+                    image_part = (
+                        _inline_image_part(part) if allow_inline_images else None
+                    )
+                    if image_part:
+                        content_parts.append(image_part)
+                        has_image = True
+                    else:
+                        mimetype = part.get("mimetype") or "application/octet-stream"
+                        content_parts.append(
+                            {"type": "text", "text": f"[Ek dosya: {mimetype}]"}
+                        )
                 else:
-                    text_parts.append(as_text(part))
+                    content_parts.append({"type": "text", "text": as_text(part)})
             # OpenAI requires tool messages directly after the assistant that
             # requested the tools.  Odoo stores them in the following user turn.
             for result in tool_results:
@@ -181,9 +212,17 @@ def odoo_messages_to_openai(messages: list[dict[str, Any]]) -> list[dict[str, An
                         "content": _tool_result_text(result),
                     }
                 )
-            text = "\n".join(chunk for chunk in text_parts if chunk)
-            if text:
-                converted.append({"role": "user", "content": text})
+            if has_image:
+                if content_parts:
+                    converted.append({"role": "user", "content": content_parts})
+            else:
+                text = "\n".join(
+                    part["text"]
+                    for part in content_parts
+                    if part.get("type") == "text" and part.get("text")
+                )
+                if text:
+                    converted.append({"role": "user", "content": text})
             continue
 
         if role == "tool":
@@ -253,7 +292,12 @@ def build_completion_request(
                 ),
             }
         )
-    messages.extend(odoo_messages_to_openai(params.get("messages") or []))
+    messages.extend(
+        odoo_messages_to_openai(
+            params.get("messages") or [],
+            allow_inline_images=settings.allow_inline_images,
+        )
+    )
 
     model = settings.text_model
     if params.get("boost_reasoning") and settings.text_reasoning_model and not tools:

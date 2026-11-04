@@ -80,6 +80,19 @@ class Settings(BaseSettings):
     embeddings_input_type: str | None = None
 
     # ------------------------------------------------------------------
+    # OCR / document extraction
+    # ------------------------------------------------------------------
+    ocr_enabled: bool = True
+    datalab_api_key: SecretStr | None = None
+    datalab_api_key_file: str | None = "/run/secrets/datalab_api_key"
+    datalab_base_url: str = "https://www.datalab.to"
+    datalab_ocr_mode: str = "balanced"
+    datalab_timeout_seconds: float = 180.0
+    datalab_poll_interval_seconds: float = 2.0
+    invoice_extraction_model: str | None = None
+    invoice_extraction_max_tokens: int = 12000
+
+    # ------------------------------------------------------------------
     # Optional OpenAI-compatible features
     # ------------------------------------------------------------------
     transcription_enabled: bool = False
@@ -169,6 +182,16 @@ class Settings(BaseSettings):
                 "EMBEDDINGS_BASE_URL zorunludur."
             )
         return default
+
+    @property
+    def datalab_key(self) -> str | None:
+        if self.datalab_api_key:
+            return self.datalab_api_key.get_secret_value()
+        return self._read_secret_file(self.datalab_api_key_file)
+
+    @property
+    def invoice_extraction_model_effective(self) -> str:
+        return self.invoice_extraction_model or self.text_model
 
     @property
     def transcription_api_key_effective(self) -> str | None:

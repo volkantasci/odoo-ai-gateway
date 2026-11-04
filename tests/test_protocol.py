@@ -171,3 +171,49 @@ def test_callback_signature_is_deterministic():
     second = callback_signature("secret", "request-1", llm_result, False)
     assert first == second
     assert len(first) == 64
+
+
+def test_odoo_inline_image_to_openai_vision_content():
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Bu faturayı oku."},
+                {
+                    "type": "inline_data",
+                    "mimetype": "image/png",
+                    "data": "YWJj",
+                },
+            ],
+        }
+    ]
+    result = odoo_messages_to_openai(messages, allow_inline_images=True)
+    assert result == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Bu faturayı oku."},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,YWJj"},
+                },
+            ],
+        }
+    ]
+
+
+def test_odoo_inline_image_remains_text_when_disabled():
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "inline_data",
+                    "mimetype": "image/png",
+                    "data": "YWJj",
+                }
+            ],
+        }
+    ]
+    result = odoo_messages_to_openai(messages, allow_inline_images=False)
+    assert result == [{"role": "user", "content": "[Ek dosya: image/png]"}]

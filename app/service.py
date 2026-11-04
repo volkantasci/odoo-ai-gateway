@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 
 from .config import Settings
+from .ocr import OCRService
 from .protocol import (
     BadRequest,
     ProviderError,
@@ -48,6 +49,7 @@ class GatewayService:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.chat = ChatClient(settings)
+        self.ocr = OCRService(settings, self.chat)
         self.embeddings_client: OpenAICompatibleClient | None = None
         self.transcription_client: OpenAICompatibleClient | None = None
         self.image_client: OpenAICompatibleClient | None = None
@@ -91,6 +93,7 @@ class GatewayService:
         )
 
     async def close(self) -> None:
+        await self.ocr.close()
         await self.chat.close()
         await self._callback_client.aclose()
         for client in (self.embeddings_client, self.transcription_client, self.image_client):

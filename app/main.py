@@ -122,6 +122,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "transcription_enabled": runtime_settings.transcription_enabled,
             "transcription_provider": runtime_settings.transcription_provider,
             "transcription_model": runtime_settings.transcription_model,
+            "allow_inline_images": runtime_settings.allow_inline_images,
+            "ocr_enabled": runtime_settings.ocr_enabled,
+            "datalab_configured": bool(runtime_settings.datalab_key),
+            "datalab_ocr_mode": runtime_settings.datalab_ocr_mode,
             "image_generation_enabled": runtime_settings.image_generation_enabled,
         }
 
@@ -185,6 +189,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return await handle_jsonrpc(
             request,
             lambda svc, params: svc.report_realtime_usage(),
+        )
+
+    @app.post("/api/extract/invoice/2/parse")
+    async def ocr_parse(request: Request) -> JSONResponse:
+        return await handle_jsonrpc(
+            request,
+            lambda svc, params: svc.ocr.parse(params),
+        )
+
+    @app.post("/api/extract/invoice/2/get_result")
+    async def ocr_get_result(request: Request) -> JSONResponse:
+        return await handle_jsonrpc(
+            request,
+            lambda svc, params: svc.ocr.get_result(params),
+        )
+
+    @app.post("/api/extract/invoice/2/validate")
+    async def ocr_validate(request: Request) -> JSONResponse:
+        return await handle_jsonrpc(
+            request,
+            lambda svc, params: svc.ocr.validate(params),
         )
 
     return app
