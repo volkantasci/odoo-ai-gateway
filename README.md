@@ -214,6 +214,9 @@ DATALAB_API_KEY_FILE=/run/secrets/datalab_api_key
 DATALAB_BASE_URL=https://www.datalab.to
 DATALAB_OCR_MODE=balanced
 DATALAB_TIMEOUT_SECONDS=180
+INVOICE_EXTRACTION_MAX_TOKENS=12000
+OCR_WEBHOOK_ENABLED=true
+OCR_WEBHOOK_TIMEOUT_SECONDS=10
 ALLOW_INLINE_IMAGES=true
 ```
 
@@ -231,14 +234,22 @@ POST /api/extract/invoice/2/get_result
 POST /api/extract/invoice/2/validate
 ```
 
-`parse` belgeyi kuyruğa alır; `get_result` Odoo tarafından poll edilir. Çıkarım
-sonucu Odoo'nun beklediği `supplier`, `client`, `invoice_id`, `date`,
+`parse` belgeyi kuyruğa alır; `get_result` Odoo tarafından poll edilir. Odoo
+`parse` isteğinde `webhook_url` gönderir; iş bitince gateway
+`.../request_done/<document_token>` adresini çağırır ve Odoo sonucu beklemeden
+aynı anda çeker. Odoo'nun `ir.cron` görevleri yalnızca yedek/uzlaştırma için
+çalışır.
+
+Çıkarım sonucu Odoo'nun beklediği `supplier`, `client`, `invoice_id`, `date`,
 `due_date`, `total`, `subtotal`, `total_tax_amount`, `currency`, `VAT_Number`,
 `payment_ref`, `iban`, `invoice_lines` ve `full_text_annotation` alanlarını
 içerir. Tüm ham DeepSeek JSON'u ayrıca `extraction` anahtarında saklanır.
 
-> OCR işleri şimdilik gateway sürecinin belleğinde tutulur. Uzun vadeli/üretim
-> kullanımında Redis veya benzeri kalıcı bir kuyruk önerilir.
+> OCR işlerinin çalışma durumu gateway sürecinin belleğinde tutulur; kalıcı
+> kayıt Odoo tarafındadır (`extract_state`, `extract_document_uuid`). Gateway
+> iş sırasında yeniden başlarsa Odoo bir sonraki kontrolünde hataya düşer.
+> İşlerin yeniden başlatma sonrası sürmesi gerekiyorsa Redis/SQLite tabanlı
+> kalıcı kuyruk eklenmelidir.
 
 ## Görsel input (vision)
 

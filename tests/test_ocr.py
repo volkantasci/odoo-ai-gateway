@@ -87,6 +87,84 @@ async def test_ocr_parse_and_get_result():
     await service.close()
 
 
+class FakeWebhookClient:
+    def __init__(self):
+        self.calls = []
+
+    async def post(self, url):
+        self.calls.append(url)
+        return type("Response", (), {"status_code": 200})()
+
+    async def aclose(self):
+        return None
+
+
+@pytest.mark.asyncio
+async def test_ocr_notifies_odoo_webhook_when_finished():
+    settings = Settings(
+        api_key="test",
+        api_key_file=None,
+        datalab_api_key="datalab-test",
+        datalab_api_key_file=None,
+        ocr_enabled=True,
+    )
+    service = OCRService(settings, FakeChat())
+    service.datalab = FakeDatalab()
+    webhook = FakeWebhookClient()
+    service._webhook_client = webhook
+
+    parse = await service.parse(
+        {
+            "documents": ["JVBERi0xLjQ="],
+            "webhook_url": "https://myodoo.voslo.co/account_invoice_extract/request_done",
+        }
+    )
+    token = parse["document_token"]
+    for _ in range(20):
+        if service.jobs[token]["status"] != "processing":
+            break
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.01)
+
+    assert webhook.calls == [
+        "https://myodoo.voslo.co/account_invoice_extract/request_done/" + token
+    ]
+    await service.close()
+
+
+def test_ocr_webhook_uses_internal_odoo_base():
+    settings = Settings(
+        api_key="test",
+        api_key_file=None,
+        datalab_api_key="datalab-test",
+        datalab_api_key_file=None,
+        ocr_enabled=True,
+        odoo_webhook_base_url="http://myodoo-web:8069",
+    )
+    service = OCRService(settings, FakeChat())
+    service.jobs["token"] = {
+        "webhook_url": "https://myodoo.voslo.co/account_invoice_extract/request_done",
+    }
+    assert service._webhook_target("token") == (
+        "http://myodoo-web:8069/account_invoice_extract/request_done/token"
+    )
+
+
+def test_ocr_webhook_rejects_non_request_done_path():
+    settings = Settings(
+        api_key="test",
+        api_key_file=None,
+        datalab_api_key="datalab-test",
+        datalab_api_key_file=None,
+        ocr_enabled=True,
+    )
+    service = OCRService(settings, FakeChat())
+    service.jobs["token"] = {
+        "webhook_url": "http://169.254.169.254/latest/meta-data",
+    }
+    assert service._webhook_target("token") is None
+
+
 def test_ocr_result_maps_all_header_fields():
     data = {
         "invoice_number": "INV-2",

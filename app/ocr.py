@@ -8,6 +8,9 @@ import re
 import time
 import uuid
 from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
 
 from .config import Settings
 from .datalab import DatalabClient
@@ -161,6 +164,10 @@ class OCRService:
         self.datalab = DatalabClient(settings)
         self.jobs: dict[str, dict[str, Any]] = {}
         self.tasks: set[asyncio.Task[Any]] = set()
+        self._webhook_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(settings.ocr_webhook_timeout_seconds),
+            follow_redirects=False,
+        )
 
     async def close(self) -> None:
         for task in list(self.tasks):
@@ -168,6 +175,7 @@ class OCRService:
         if self.tasks:
             await asyncio.gather(*self.tasks, return_exceptions=True)
         await self.datalab.close()
+        await self._webhook_client.aclose()
 
     async def parse(self, params: dict[str, Any]) -> dict[str, Any]:
         if not self.settings.ocr_enabled:
@@ -179,11 +187,13 @@ class OCRService:
             raise BadRequest("Tek OCR isteğinde en fazla 5 belge işlenebilir.")
 
         token = uuid.uuid4().hex
+        webhook_url = params.get("webhook_url")
         self.jobs[token] = {
             "status": "processing",
             "created": time.time(),
             "result": None,
             "error": None,
+            "webhook_url": webhook_url if isinstance(webhook_url, str) else None,
         }
         task = asyncio.create_task(self._process(token, documents))
         self.tasks.add(task)
@@ -250,6 +260,66 @@ class OCRService:
             job["status"] = "error"
             job["error"] = str(exc)[:1000]
             _logger.exception("OCR işlemi başarısız: token=%s", token)
+        await self._notify_odoo(token)
+
+    def _webhook_target(self, token: str) -> str | None:
+        """Build Odoo's completion webhook URL for this job.
+
+        Odoo sends ``webhook_url`` (for example
+        ``https://myodoo.voslo.co/account_invoice_extract/request_done``) in
+        the parse request.  Its controller expects the document token as the
+        last path segment.  Only Odoo's own request_done routes are accepted,
+        so the gateway cannot be used as a generic SSRF proxy.
+        """
+        if not self.settings.ocr_webhook_enabled:
+            return None
+        job = self.jobs.get(token) or {}
+        raw = job.get("webhook_url")
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        parts = urlsplit(raw.strip())
+        path = parts.path.rstrip("/")
+        if parts.scheme not in {"http", "https"} or not parts.netloc:
+            _logger.warning("OCR webhook URL geçersiz: token=%s", token)
+            return None
+        if not path.endswith("/request_done"):
+            _logger.warning("OCR webhook yolu desteklenmiyor: %s", path)
+            return None
+        # Odoo derives this URL from web.base.url, which is the public HTTPS
+        # address.  The gateway has no public egress; when an internal base is
+        # configured, keep Odoo's path but call the internal Odoo service.
+        internal_base = self.settings.odoo_webhook_base_url
+        if internal_base:
+            internal = urlsplit(internal_base.strip())
+            if internal.scheme not in {"http", "https"} or not internal.netloc:
+                _logger.warning("ODOO_WEBHOOK_BASE_URL geçersiz.")
+            else:
+                prefix = internal.path.rstrip("/")
+                return f"{internal.scheme}://{internal.netloc}{prefix}{path}/{token}"
+        return f"{raw.strip().rstrip('/')}/{token}"
+
+    async def _notify_odoo(self, token: str) -> None:
+        target = self._webhook_target(token)
+        if not target:
+            return
+        try:
+            response = await self._webhook_client.post(target)
+        except httpx.HTTPError as exc:
+            _logger.warning(
+                "OCR tamamlandı ancak Odoo webhook çağrısı başarısız: "
+                "token=%s hata=%s",
+                token,
+                type(exc).__name__,
+            )
+            return
+        if response.status_code >= 400:
+            _logger.warning(
+                "OCR tamamlandı ancak Odoo webhook %s döndürdü: token=%s",
+                response.status_code,
+                token,
+            )
+            return
+        _logger.info("Odoo OCR webhook bildirimi gönderildi: token=%s", token)
 
     async def _extract_invoice(self, ocr_text: str) -> dict[str, Any]:
         system = (

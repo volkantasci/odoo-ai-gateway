@@ -91,6 +91,8 @@ class Settings(BaseSettings):
     datalab_poll_interval_seconds: float = 2.0
     invoice_extraction_model: str | None = None
     invoice_extraction_max_tokens: int = 12000
+    ocr_webhook_enabled: bool = True
+    ocr_webhook_timeout_seconds: float = 10.0
 
     # ------------------------------------------------------------------
     # Optional OpenAI-compatible features
