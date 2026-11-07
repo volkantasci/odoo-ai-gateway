@@ -105,8 +105,8 @@ class RuntimeRegistry:
                     old.generation,
                 )
             await old.close()
-        finally:
             self._live.discard(old)
+        finally:
             self._retirements.pop(old, None)
 
     async def close(self) -> None:

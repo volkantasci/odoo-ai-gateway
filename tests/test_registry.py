@@ -202,3 +202,23 @@ async def test_create_app_without_registry_keeps_service_alias():
 def test_grace_seconds_default():
     service = GatewayService(make_settings())
     assert service.grace_seconds() == 2 * max(180, 180) + 60 == 420
+
+
+async def test_registry_close_closes_retiring_bundle():
+    registry = RuntimeRegistry(make_settings(), check_interval=0.01)
+    await registry.start()
+    old = registry.current
+    closed = []
+    real_close = old.close
+
+    async def close():
+        closed.append(1)
+        await real_close()
+
+    old.close = close
+    registry.acquire()  # held lease keeps the old bundle retiring
+    await registry.swap(registry.config)
+    await asyncio.sleep(0.03)
+    assert closed == []
+    await registry.close()
+    assert closed == [1]
