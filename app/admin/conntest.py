@@ -47,7 +47,7 @@ class TestResult:
     message: str
 
 
-def _timeout(config: RuntimeConfig) -> float:
+def default_timeout(config: RuntimeConfig) -> float:
     return max(1.0, min(config.globals.request_timeout_seconds, MAX_TIMEOUT))
 
 
@@ -63,13 +63,13 @@ def target_for_feature(config: RuntimeConfig, feature: str) -> TestTarget:
     else:
         kind = "models"
     dims = route.params.get("dimensions") if kind == "embeddings" else None
-    return TestTarget(kind, conn, route.model, dims, _timeout(config))
+    return TestTarget(kind, conn, route.model, dims, default_timeout(config))
 
 
 def target_for_connection(config: RuntimeConfig, connection_id: str) -> TestTarget:
     conn = config.connections[connection_id]
     kind: Kind = "datalab" if conn.kind == "datalab" else "models"
-    return TestTarget(kind, conn, None, None, _timeout(config))
+    return TestTarget(kind, conn, None, None, default_timeout(config))
 
 
 def _result(ok: bool, status: int | None, started: float, message: str) -> TestResult:

@@ -37,7 +37,14 @@ from ..runtime_config import (
 )
 from ..store import AuditContext, AuditEntry
 from .auth import AdminSession, require_session
-from .conntest import TestResult, TestTarget, run_test, target_for_connection, target_for_feature
+from .conntest import (
+    TestResult,
+    TestTarget,
+    default_timeout,
+    run_test,
+    target_for_connection,
+    target_for_feature,
+)
 from .forms import (
     OCR_WEBHOOK_KEYS,
     ROUTE_PARAMS,
@@ -714,7 +721,7 @@ async def connection_test(request: Request, cid: str, session: Session) -> Respo
     else:
         target = TestTarget(
             "datalab" if candidate.kind == "datalab" else "models", candidate, None, None,
-            target_for_connection(config, next(iter(config.connections))).timeout,
+            default_timeout(config),
         )
     result = await _run(request, target)
     await _audit_test(request, "connection", cid, cid, target.kind, result)
@@ -757,7 +764,7 @@ async def history(request: Request, session: Session, page: str = "1") -> HTMLRe
     except sqlite3.Error:
         total = 0
     pages = max(1, -(-total // PER_PAGE))
-    number = min(max(int(page), 1), pages) if page.isdigit() else 1
+    number = min(max(int(page), 1), pages) if re.fullmatch(r"[0-9]{1,9}", page) else 1
     try:
         entries = await asyncio.to_thread(store.list_audit, number, PER_PAGE)
     except sqlite3.Error:

@@ -293,4 +293,17 @@ def test_history_pagination(logged_in, store):
     assert 'href="/history?page=2"' in p1
     assert logged_in.get("/history?page=abc").status_code == 200
     assert logged_in.get("/history?page=9999").status_code == 200
+    for weird in ("²", "١", "9" * 5000, "-1", "0"):
+        assert logged_in.get("/history", params={"page": weird}).status_code == 200, weird
     assert re.search(r"Sayfa 1 / \d+", p1)
+
+
+def test_unsaved_connection_test_with_no_connections(logged_in, monkeypatch):
+    seen = serve(logged_in)
+    empty = logged_in.registry.config.model_copy(update={"connections": {}})
+    monkeypatch.setattr(type(logged_in.registry), "config", property(lambda self: empty))
+    r = post(logged_in, "/connections/fresh/test",
+             {"kind": "openai_compatible", "base_url": "https://n.test/v1"},
+             headers={"HX-Request": "true"})
+    assert r.status_code == 200, r.text
+    assert str(seen[0].url) == "https://n.test/v1/models"
