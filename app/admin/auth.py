@@ -57,7 +57,8 @@ class LoginThrottle:
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
-        self._failures: dict[str, list[float]] = {}
+        # ip -> (consecutive failure count, time of the last failure)
+        self._state: dict[str, tuple[int, float]] = {}
         self._blocked_until: dict[str, float] = {}
 
     def blocked_for(self, ip: str) -> float:
@@ -66,22 +67,22 @@ class LoginThrottle:
     def record_failure(self, ip: str) -> None:
         now = self._clock()
         self._sweep(now)
-        recent = [t for t in self._failures.get(ip, []) if now - t < self.WINDOW]
-        recent.append(now)
-        self._failures[ip] = recent
-        if len(recent) >= self.THRESHOLD:
-            block = min(self.BASE_BLOCK * 2 ** (len(recent) - self.THRESHOLD), self.MAX_BLOCK)
+        count = self._state.get(ip, (0, now))[0] + 1
+        self._state[ip] = (count, now)
+        if count >= self.THRESHOLD:
+            block = min(self.BASE_BLOCK * 2 ** (count - self.THRESHOLD), self.MAX_BLOCK)
             self._blocked_until[ip] = now + block
 
     def record_success(self, ip: str) -> None:
-        self._failures.pop(ip, None)
+        self._state.pop(ip, None)
         self._blocked_until.pop(ip, None)
 
     def _sweep(self, now: float) -> None:
-        for ip in [i for i, ts in self._failures.items() if now - ts[-1] >= self.WINDOW]:
-            if self._blocked_until.get(ip, 0.0) <= now:
-                self._failures.pop(ip, None)
-                self._blocked_until.pop(ip, None)
+        """Forget an address after a full quiet window beyond its last failure and block."""
+        for ip, (_, last) in list(self._state.items()):
+            quiet_since = max(last, self._blocked_until.get(ip, 0.0))
+            if now - quiet_since >= self.WINDOW:
+                self.record_success(ip)
 
 
 @dataclass(frozen=True)
@@ -248,14 +249,21 @@ async def login(request: Request) -> Response:
         response.headers["Retry-After"] = str(seconds)
         return response
     password = form.get("password")
-    ok = isinstance(password, str) and await asyncio.to_thread(
-        verify_password, app.state.settings.gateway_admin_password_hash_file, password
-    )
+    # Reserve the attempt before the slow check so parallel requests cannot dodge the throttle.
+    throttle.record_failure(ip)
+    ok = False
+    if isinstance(password, str):
+        async with app.state.verify_slots:
+            ok = await asyncio.to_thread(
+                verify_password, app.state.settings.gateway_admin_password_hash_file, password
+            )
     if not ok:
-        throttle.record_failure(ip)
         await asyncio.to_thread(_audit, store, request, "login_failed", "denied")
         return _login_page(request, expected, error="Parola hatalı.")
     throttle.record_success(ip)
+    old = request.cookies.get(SESSION_COOKIE, "")
+    if old:
+        await asyncio.to_thread(app.state.sessions.destroy, old)
     try:
         token, _ = await asyncio.to_thread(
             app.state.sessions.create, ip, request.headers.get("user-agent")

@@ -203,3 +203,57 @@ def test_vendored_htmx_matches_recorded_hash():
     static = Path(__file__).parent.parent / "app" / "admin" / "static"
     recorded = re.search(r"SHA-256:\s*([0-9a-f]{64})", (static / "VENDOR.md").read_text()).group(1)
     assert hashlib.sha256((static / "htmx.min.js").read_bytes()).hexdigest() == recorded
+
+
+def test_throttle_escalates_to_cap_and_stays_when_waiting_out_blocks():
+    now = [0.0]
+    t = LoginThrottle(clock=lambda: now[0])
+    for _ in range(4):
+        t.record_failure("a")
+    waits = []
+    for _ in range(8):
+        t.record_failure("a")
+        waits.append(t.blocked_for("a"))
+        now[0] += waits[-1]
+    assert waits == [60, 120, 240, 480, 900, 900, 900, 900]
+    now[0] += 901  # a full quiet window after the block clears the level
+    t.record_failure("a")
+    assert t.blocked_for("a") == 0
+
+
+async def test_parallel_wrong_passwords_are_throttled(admin_client, monkeypatch):
+    import httpx
+
+    from app.admin import auth
+
+    token = login_token(admin_client)
+    calls = []
+    real = auth.verify_password
+
+    def counting(path, password):
+        calls.append(password)
+        return real(path, password)
+
+    monkeypatch.setattr(auth, "verify_password", counting)
+    transport = httpx.ASGITransport(app=admin_client.app)
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://127.0.0.1:8001",
+        headers={"Origin": "http://127.0.0.1:8001"},
+        cookies={"gw_login_csrf": token},
+    ) as c:
+        import asyncio
+
+        rs = await asyncio.gather(
+            *[c.post("/login", data={"password": f"x{i}", "csrf_token": token}) for i in range(12)]
+        )
+    assert len(calls) == 5
+    assert sorted(r.status_code for r in rs) == [200] * 5 + [429] * 7
+
+
+def test_login_destroys_presented_session(logged_in, store):
+    old = logged_in.cookies["gw_admin"]
+    r = do_login(logged_in, logged_in.password)
+    assert r.status_code == 303 and logged_in.cookies["gw_admin"] != old
+    db = sqlite3.connect(store.path)
+    assert db.execute("SELECT count(*) FROM admin_sessions").fetchone()[0] == 1

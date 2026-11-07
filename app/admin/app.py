@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
@@ -32,6 +33,7 @@ def create_admin_app(
     app.state.registry = registry
     app.state.store = store
     app.state.templates = Jinja2Templates(directory=str(_HERE / "templates"))
+    app.state.verify_slots = asyncio.Semaphore(2)
     app.state.throttle = LoginThrottle()
     app.state.sessions = SessionManager(store, clock=lambda: datetime.now(UTC))
     app.include_router(auth_router)
