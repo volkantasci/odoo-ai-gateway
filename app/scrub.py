@@ -50,21 +50,52 @@ def scrub(text: str) -> str:
 
 
 class ScrubbingFilter(logging.Filter):
+    @staticmethod
+    def _apply(record: logging.LogRecord, clean: str) -> None:
+        # Prefer scrubbing msg and args in place: formatters such as uvicorn's
+        # access formatter unpack record.args. Fall back to the flat message
+        # when the in-place result would differ (e.g. a secret split across them).
+        args = record.args
+        msg = scrub(str(record.msg))
+        try:
+            if isinstance(args, tuple):
+                new_args: object = tuple(scrub(a) if isinstance(a, str) else a for a in args)
+            elif isinstance(args, dict):
+                new_args = {k: scrub(v) if isinstance(v, str) else v for k, v in args.items()}
+            else:
+                new_args = None
+            if new_args is not None and (msg % new_args) == clean:
+                record.msg, record.args = msg, new_args
+                return
+        except Exception:  # noqa: BLE001
+            pass
+        record.msg, record.args = clean, None
+
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             message = record.getMessage()
         except Exception:  # noqa: BLE001 - never lose a record over bad args
             message = str(record.msg)
-        record.msg = scrub(message)
-        record.args = None
+        clean = scrub(message)
+        if clean == message:
+            pass  # nothing to mask: keep msg/args so structured formatters still work
+        else:
+            self._apply(record, clean)
         if record.exc_info and record.exc_info[0] is not None:
             if not record.exc_text:
                 record.exc_text = "".join(traceback.format_exception(*record.exc_info)).rstrip("\n")
         if record.exc_text:
             record.exc_text = scrub(record.exc_text)
+        # The scrubbed exc_text is all a handler may see of the exception.
+        record.exc_info = None
         if record.stack_info:
             record.stack_info = scrub(record.stack_info)
         return True
+
+
+def _add_filter(handler: logging.Handler) -> None:
+    if not any(isinstance(f, ScrubbingFilter) for f in handler.filters):
+        handler.addFilter(ScrubbingFilter())
 
 
 def install_log_filter() -> None:
@@ -72,5 +103,9 @@ def install_log_filter() -> None:
     if not root.handlers:
         root.addHandler(logging.StreamHandler())
     for handler in root.handlers:
-        if not any(isinstance(f, ScrubbingFilter) for f in handler.filters):
-            handler.addFilter(ScrubbingFilter())
+        _add_filter(handler)
+    # Loggers such as uvicorn's keep their own handlers and do not propagate.
+    for candidate in list(logging.root.manager.loggerDict.values()):
+        if isinstance(candidate, logging.Logger):
+            for handler in candidate.handlers:
+                _add_filter(handler)

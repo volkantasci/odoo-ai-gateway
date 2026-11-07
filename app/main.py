@@ -42,6 +42,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        install_log_filter()  # cover handlers added after create_app
         own = registry is None
         reg = registry if registry is not None else RuntimeRegistry(runtime_settings)
         if own:

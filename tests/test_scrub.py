@@ -222,3 +222,56 @@ async def test_ocr_job_error_is_scrubbed():
 
 def test_module_has_no_leftover_state_between_tests():
     assert scrub_module.scrub("plain") == "plain"
+
+
+def test_uvicorn_loggers_are_scrubbed(owner):
+    import copy
+    import logging.config
+
+    import uvicorn.config
+
+    names = ["", "uvicorn", "uvicorn.error", "uvicorn.access"]
+    saved = {}
+    for n in names:
+        lg = logging.getLogger(n)
+        saved[n] = (lg.handlers[:], lg.propagate, lg.level, lg.disabled)
+    root_filters = [(h, h.filters[:]) for h in logging.getLogger().handlers]
+    try:
+        config = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
+        config["disable_existing_loggers"] = False
+        logging.config.dictConfig(config)
+        streams = {}
+        for n in ("uvicorn", "uvicorn.access"):
+            for h in logging.getLogger(n).handlers:
+                streams[n] = io.StringIO()
+                h.setStream(streams[n])
+        install_log_filter()
+        try:
+            raise ValueError(SENTINEL)
+        except ValueError:
+            logging.getLogger("uvicorn.error").exception("Exception in ASGI application")
+        logging.getLogger("uvicorn.access").info(
+            '%s - "%s %s HTTP/%s" %d', "1.2.3.4", "GET", f"/x?k={SENTINEL}", "1.1", 200
+        )
+        out = "".join(s.getvalue() for s in streams.values())
+        assert "ValueError: ***" in out
+        assert "/x?k=***" in out
+        assert SENTINEL not in out
+    finally:
+        for n, (hs, prop, level, dis) in saved.items():
+            lg = logging.getLogger(n)
+            lg.handlers, lg.propagate, lg.level, lg.disabled = hs, prop, level, dis
+        for h, fs in root_filters:
+            h.filters = fs
+
+
+def test_filter_clears_exc_info(owner):
+    import sys
+
+    try:
+        raise ValueError(SENTINEL)
+    except ValueError:
+        record = logging.LogRecord("x", logging.ERROR, __file__, 1, "m", (), sys.exc_info())
+    ScrubbingFilter().filter(record)
+    assert record.exc_info is None
+    assert SENTINEL not in record.exc_text
