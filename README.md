@@ -284,6 +284,10 @@ cp .env.example .env
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
+`uvicorn app.main:app` yapılandırma deposunu ve yönetim panelini başlatmaz;
+`GATEWAY_DB_PATH` bu giriş noktasında yok sayılır (bir uyarı günlüğe yazılır).
+Depoyu ve paneli kullanmak için `python -m app.serve` ile başlatın.
+
 ### 2. Docker
 
 ```bash
@@ -473,6 +477,18 @@ ls -lnd ~/services/odoo-ai-gateway-runtime/data
 `ls -ln` çıktısında sahip sütununun 1005 olduğunu doğrulayın; keep-id ile host
 sahibinin nasıl eşlendiği kurulumdan kuruluma değişebileceği için tahmin etmeyin,
 `ls -ln` ile doğrulayın.
+
+### Güncelleme sırası
+
+Yeni quadlet dosyası; veri dizinini, ana anahtar dosyasını ve parola özeti
+dosyasını volume olarak bağlar. Bunlardan biri host'ta yoksa podman container'ı
+başlatamaz ve Odoo AI kesintiye uğrar. Bu nedenle sıra şöyledir:
+
+1. Veri dizinini oluşturun (`Veri dizini` bölümü).
+2. Ana anahtar dosyasını oluşturun (`Ana anahtar ve parola özetini oluşturma`).
+3. Parola özeti dosyasını oluşturun (aynı bölüm).
+4. Ancak bundan sonra yeni quadlet dosyasını kurun, `systemctl --user daemon-reload`
+   çalıştırın ve servisi yeniden başlatın.
 
 ### Yedekleme
 

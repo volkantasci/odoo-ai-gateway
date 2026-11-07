@@ -180,7 +180,10 @@ def test_sentinel_never_rendered(sweep_client, store, caplog, raw_records, tmp_p
         bodies.append((label, response.text + str(response.headers)))
         return response
 
+    provider_calls: list[str] = []
+
     def provider(request):
+        provider_calls.append(str(request.url))
         # Echo the credential the way a hostile or sloppy provider might.
         auth = request.headers.get("authorization", "")
         return httpx.Response(
@@ -207,7 +210,9 @@ def test_sentinel_never_rendered(sweep_client, store, caplog, raw_records, tmp_p
                                {"new_id": "taken", "copy_key": "1"}))
 
         # HTMX partials.
-        check("conn test store", post(client, f"/connections/{STORE_CID}/test", hx=True))
+        tested = check("conn test store", post(client, f"/connections/{STORE_CID}/test", hx=True))
+        assert provider_calls, "the MockTransport provider was never reached"
+        assert "401" in tested.text, "the provider's 401 reply never reached the partial"
         check("conn test env", post(client, f"/connections/{ENV_CID}/test", hx=True))
         check("conn test unsaved", post(client, "/connections/newone/test", {
             "kind": "openai_compatible", "base_url": "https://two.test/v1",
@@ -258,6 +263,7 @@ def test_sentinel_never_rendered(sweep_client, store, caplog, raw_records, tmp_p
         r = check("history", client.get("/history"))
         assert "taken" in r.text
 
+        assert len(provider_calls) >= 4, provider_calls
         bad_pages = [(label, SENTINEL in text) for label, text in bodies if SENTINEL in text]
         assert not bad_pages, f"sentinel rendered in: {[label for label, _ in bad_pages]}"
     finally:
@@ -479,6 +485,11 @@ def test_every_admin_post_requires_csrf_and_origin(logged_in):
                 headers={"Origin": ""}, follow_redirects=False,
             )
             assert r.status_code == 403, ("empty origin", url, r.status_code)
+    # Positive control: a valid token plus a matching Origin is accepted (not 403).
+    ok = logged_in.post(
+        "/settings", data={"csrf_token": logged_in.csrf_token}, follow_redirects=False
+    )
+    assert ok.status_code != 403, ok.status_code
     # The session survived every rejected request.
     assert logged_in.get("/", follow_redirects=False).status_code == 200
 

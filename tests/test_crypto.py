@@ -111,3 +111,10 @@ def test_master_key_is_scrubbed_from_logs(master_key_file):
     raw = base64.b64decode(text).decode("latin-1")
     assert raw not in scrub.scrub(f"leak {raw}")
     scrub.unregister_secrets(ring)
+
+
+def test_persisted_formats_are_pinned():
+    import hashlib
+
+    assert connection_aad("x") == b"connection:x:api_key"
+    assert key_id(b"x" * 32) == hashlib.sha256(b"x" * 32).hexdigest()[:8]

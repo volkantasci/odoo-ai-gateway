@@ -39,10 +39,10 @@ def test_cookie_secure_flag(admin_client_secure):
     page = client.get("/login")
     token = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
     assert "Secure" in page.headers["set-cookie"]
+    client.cookies.set("gw_login_csrf", token)
     r = client.post(
         "/login",
         data={"password": client.password, "csrf_token": token},
-        cookies={"gw_login_csrf": token},
         follow_redirects=False,
     )
     cookie = next(v for k, v in r.headers.multi_items() if k == "set-cookie" and "gw_admin=" in v)
