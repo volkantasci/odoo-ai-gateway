@@ -123,9 +123,17 @@ def test_delete_connection_in_use_refused(logged_in):
     assert "c1" not in cfg(logged_in).connections
 
 
-def test_remove_key_error_keeps_enabled_checked(logged_in):
+def test_remove_key_error_keeps_enabled_checked(logged_in, monkeypatch):
+    from app.registry import ApplyResult
+
     make_conn(logged_in)
+
+    async def refuse(ops, ctx):
+        return ApplyResult(False, ["Reddedildi (deneme)."], None)
+
+    monkeypatch.setattr(logged_in.registry, "apply", refuse)
     r = post(logged_in, "/connections/c1/remove-key")
+    assert r.status_code == 422 and "Reddedildi (deneme)." in r.text  # real error path
     assert re.search(r'name="enabled"[^>]*checked', r.text)
 
 

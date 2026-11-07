@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import sqlite3
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -33,8 +35,9 @@ from ..runtime_config import (
     StoreSnapshot,
     ValueSource,
 )
-from ..store import AuditContext
+from ..store import AuditContext, AuditEntry
 from .auth import AdminSession, require_session
+from .conntest import TestResult, TestTarget, run_test, target_for_connection, target_for_feature
 from .forms import (
     OCR_WEBHOOK_KEYS,
     ROUTE_PARAMS,
@@ -44,6 +47,7 @@ from .forms import (
     parse_settings_form,
 )
 
+_logger = logging.getLogger(__name__)
 router = APIRouter()
 Session = Annotated[AdminSession, Depends(require_session)]
 
@@ -217,6 +221,7 @@ async def overview(request: Request, session: Session) -> HTMLResponse:
             route_params=ROUTE_PARAMS, settings_fields=SETTINGS_FIELDS,
             generation=registry.generation, in_flight=registry.current.in_flight,
             config_version=snapshot.config_version, banners=_banners(registry),
+            last_results=request.app.state.last_results,
         ),
     )
 
@@ -249,7 +254,7 @@ async def connections_list(request: Request, session: Session) -> HTMLResponse:
 
 def _section_ctx(
     request: Request, session: AdminSession, snapshot: StoreSnapshot,
-    cid: str | None, state: State | None = None,
+    cid: str | None, state: State | None = None, test_result: TestResult | None = None,
 ) -> dict[str, Any]:
     """Context for the connection section: ``cid`` None means the create form."""
     registry = _registry(request)
@@ -291,7 +296,7 @@ def _section_ctx(
         takeover_copy=form.get("copy_key") == "1",
         users=sorted(f for f, r in config.routes.items() if r.connection_id == cid),
         notice=state.notice, errors=state.errors, confirm=state.confirm,
-        banners=_banners(registry),
+        banners=_banners(registry), test_result=test_result,
     )
 
 
@@ -623,3 +628,142 @@ async def ocr_page(request: Request, session: Session) -> HTMLResponse:
     ctx.update(await _settings_ctx(request, session, OCR_WEBHOOK_KEYS, None, "ocr"))
     return _render(request, "ocr.html", ctx)
 
+
+
+# ---------------------------------------------------------------- tests
+
+
+def _candidate(base: ConnectionConfig | None, cid: str, form: Mapping[str, str]) -> tuple[
+    ConnectionConfig | None, bool
+]:
+    """The connection as typed in the form, and whether it differs from the saved one."""
+    kind = form.get("kind", "").strip()
+    if kind and kind not in STORE_KINDS and not (base and kind == base.kind):
+        kind = ""
+    url = form.get("base_url", "").strip().rstrip("/")
+    key = form.get("api_key", "").strip()
+    if base is None:
+        if not kind:
+            return None, False
+        base = ConnectionConfig(
+            id=cid, kind=kind, display_name=cid, base_url=BUILTIN_BASE_URLS.get(kind),
+            api_key=None, key_file=None, openrouter_referer=None, openrouter_title=None,
+            enabled=True, origin="store", env_fallback=None,
+            send_openrouter_headers=kind == "openrouter",
+        )
+    changes: dict[str, Any] = {}
+    if kind and kind != base.kind:
+        changes["kind"] = kind
+        changes["send_openrouter_headers"] = kind == "openrouter"
+        if not url and base.base_url == BUILTIN_BASE_URLS.get(base.kind):
+            changes["base_url"] = BUILTIN_BASE_URLS.get(kind)
+    if url and url != (base.base_url or ""):
+        changes["base_url"] = url
+    if key:
+        from pydantic import SecretStr
+
+        changes["api_key"] = SecretStr(key)
+        changes["key_unavailable"] = False
+    if not changes:
+        return base, False
+    return base.model_copy(update=changes), True
+
+
+async def _audit_test(
+    request: Request, entity: str, entity_id: str, connection_id: str, kind: str,
+    result: TestResult,
+) -> None:
+    entry = AuditEntry(
+        at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        actor="admin", source_ip=_ip(request),
+        action="connection_test" if entity == "connection" else "feature_test",
+        entity=entity, entity_id=entity_id,
+        changes=[{
+            "field": "test", "connection": connection_id, "kind": kind,
+            "result": "ok" if result.ok else "failed", "status": result.status,
+            "latency_ms": result.latency_ms,
+        }],
+        outcome="ok" if result.ok else "failed",
+    )
+    try:
+        await asyncio.to_thread(request.app.state.store.append_audit, entry)
+    except sqlite3.Error:
+        _logger.warning("could not record a connection test in the audit log")
+
+
+async def _run(request: Request, target: Any) -> TestResult:
+    async with request.app.state.verify_slots:
+        return await run_test(target, transport=request.app.state.test_transport)
+
+
+def _test_response(request: Request, result: TestResult) -> HTMLResponse:
+    return _render(request, "_test_result.html", {"result": result})
+
+
+@router.post("/connections/{cid}/test", response_class=HTMLResponse)
+async def connection_test(request: Request, cid: str, session: Session) -> Response:
+    config = _registry(request).config
+    form = await _form(request)
+    saved = config.connections.get(cid)
+    candidate, modified = _candidate(saved, cid, form)
+    if candidate is None:
+        raise HTTPException(404, "Bağlantı bulunamadı.")
+    base = target_for_connection(config, cid) if saved else None
+    if base is not None:
+        target = replace(base, connection=candidate)
+    else:
+        target = TestTarget(
+            "datalab" if candidate.kind == "datalab" else "models", candidate, None, None,
+            target_for_connection(config, next(iter(config.connections))).timeout,
+        )
+    result = await _run(request, target)
+    await _audit_test(request, "connection", cid, cid, target.kind, result)
+    if not modified and saved is not None:
+        request.app.state.last_results[cid] = result
+    if _htmx(request):
+        return _test_response(request, result)
+    if saved is None:
+        return _redirect(request, "/connections")
+    snapshot = await _snapshot(request)
+    return _render(
+        request, "connection_form.html",
+        _section_ctx(request, session, snapshot, cid, State(form=form), result),
+    )
+
+
+@router.post("/features/{feature}/test", response_class=HTMLResponse)
+async def feature_test(request: Request, feature: str, session: Session) -> Response:
+    if feature not in FEATURE_ORDER:
+        raise HTTPException(404, "Özellik bulunamadı.")
+    target = target_for_feature(_registry(request).config, feature)
+    result = await _run(request, target)
+    await _audit_test(request, "route", feature, target.connection.id, target.kind, result)
+    request.app.state.last_results[target.connection.id] = result
+    if _htmx(request):
+        return _test_response(request, result)
+    return _redirect(request, "/")
+
+
+# ---------------------------------------------------------------- history
+
+PER_PAGE = 50
+
+
+@router.get("/history", response_class=HTMLResponse)
+async def history(request: Request, session: Session, page: str = "1") -> HTMLResponse:
+    store = request.app.state.store
+    try:
+        total = await asyncio.to_thread(store.count_audit)
+    except sqlite3.Error:
+        total = 0
+    pages = max(1, -(-total // PER_PAGE))
+    number = min(max(int(page), 1), pages) if page.isdigit() else 1
+    try:
+        entries = await asyncio.to_thread(store.list_audit, number, PER_PAGE)
+    except sqlite3.Error:
+        entries = []
+    return _render(
+        request, "history.html",
+        _ctx(session, "Geçmiş", entries=entries, page=number, pages=pages, total=total,
+             banners=_banners(_registry(request))),
+    )

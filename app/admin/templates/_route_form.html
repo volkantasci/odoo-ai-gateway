@@ -41,5 +41,8 @@
     {{ effective(p.effective, p.src) }}
     {% endfor %}
     <button type="submit">Kaydet</button>
+    <button type="submit" formaction="/features/{{ f.name }}/test"
+            hx-post="/features/{{ f.name }}/test" hx-target="#test-{{ f.slug }}" hx-swap="innerHTML">Sına</button>
+    <div id="test-{{ f.slug }}" aria-live="polite"></div>
   </form>
 </section>

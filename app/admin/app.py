@@ -35,6 +35,8 @@ def create_admin_app(
     app.state.templates = Jinja2Templates(directory=str(_HERE / "templates"))
     app.state.verify_slots = asyncio.Semaphore(2)
     app.state.throttle = LoginThrottle()
+    app.state.last_results = {}
+    app.state.test_transport = None  # tests inject an httpx.MockTransport here
     app.state.sessions = SessionManager(store, clock=lambda: datetime.now(UTC))
     app.state.templates.env.filters["source_badge"] = source_badge
     app.state.templates.env.filters["fmt"] = fmt

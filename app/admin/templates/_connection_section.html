@@ -35,6 +35,9 @@
     <label>API anahtarı <input type="password" name="api_key" value="" autocomplete="new-password"></label>
     {% if key_status %}{% include "_key_status.html" %}{% else %}<p class="key-status">Anahtar yok</p>{% endif %}
     <button type="submit">Kaydet</button>
+    <button type="submit" formaction="/connections/{{ cid or 'new' }}/test"
+            hx-post="/connections/{{ cid or 'new' }}/test" hx-target="#test-result" hx-swap="innerHTML">Sına (kaydetmeden)</button>
+    <div id="test-result" aria-live="polite">{% if test_result %}{% with result=test_result %}{% include "_test_result.html" %}{% endwith %}{% endif %}</div>
   </form>
   {% if cid %}
     {% if stored and stored.api_key_ct %}

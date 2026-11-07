@@ -25,12 +25,13 @@
 </table>
 <h2>Bağlantılar</h2>
 <table>
-  <thead><tr><th>Kimlik</th><th>Tür</th><th>Temel URL</th><th>Anahtar</th></tr></thead>
+  <thead><tr><th>Kimlik</th><th>Tür</th><th>Temel URL</th><th>Anahtar</th><th>Son sınama</th></tr></thead>
   <tbody>
   {% for c in config.connections.values() %}{% set p = "connections." ~ c.id %}
   <tr><td><code>{{ c.id }}</code></td><td>{{ c.kind }}</td>
       <td>{{ c.base_url|fmt }} {{ config.sources.get(p ~ ".base_url")|source_badge }}</td>
-      <td>{{ "var" if c.api_key else "yok" }} {{ config.sources.get(p ~ ".api_key")|source_badge }}</td></tr>
+      <td>{{ "var" if c.api_key else "yok" }} {{ config.sources.get(p ~ ".api_key")|source_badge }}</td>
+      <td>{% set res = last_results.get(c.id) %}{% if res %}{% with result=res %}{% include "_test_result.html" %}{% endwith %}{% else %}<span class="hint">Henüz sınanmadı</span>{% endif %}</td></tr>
   {% endfor %}
   </tbody>
 </table>
