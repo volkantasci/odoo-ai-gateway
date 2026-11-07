@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block title %}Özellikler{% endblock %}
+{% block content %}
+<p class="hint">Boş bırakılan alan geçersiz kılmayı kaldırır; ortamdan gelen değer geçerli olur.</p>
+{% for f in features %}{% include "_route_form.html" %}{% endfor %}
+{% endblock %}

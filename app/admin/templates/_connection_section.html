@@ -1,0 +1,57 @@
+<section class="card" id="connection-section">
+  {% with notice=notice, errors=errors %}{% include "_errors.html" %}{% endwith %}
+  {% if confirm is not none %}
+    {% with confirm=confirm, confirm_action=("/connections/" ~ cid if cid else "/connections"), confirm_target="connection-section", has_key_note=true %}{% include "_embeddings_confirm.html" %}{% endwith %}
+  {% endif %}
+  {% if is_env %}
+  <dl>
+    <dt>Kimlik</dt><dd><code>{{ conn.id }}</code></dd>
+    <dt>Tür</dt><dd>{{ conn.kind }}</dd>
+    <dt>Temel URL</dt><dd>{{ conn.base_url|fmt }}</dd>
+    <dt>Anahtar</dt><dd>{% with key_status=key_status %}{% include "_key_status.html" %}{% endwith %}</dd>
+  </dl>
+  <p class="hint">Ortam bağlantıları salt okunurdur. Düzenlemek için panele aktarın.</p>
+  <form method="post" action="/connections/{{ conn.id }}/takeover"
+        hx-post="/connections/{{ conn.id }}/takeover" hx-target="#connection-section" hx-swap="outerHTML">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Yeni bağlantı kimliği <input type="text" name="new_id" value="{{ takeover_id }}" required></label>
+    <label><input type="checkbox" name="copy_key" value="1"{% if takeover_copy %} checked{% endif %}> Anahtarı da şifreli olarak panele kopyala</label>
+    <button type="submit">Panele aktar</button>
+  </form>
+  {% else %}
+  <form method="post" action="{% if cid %}/connections/{{ cid }}{% else %}/connections{% endif %}"
+        hx-post="{% if cid %}/connections/{{ cid }}{% else %}/connections{% endif %}" hx-target="#connection-section" hx-swap="outerHTML">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% if cid %}<p>Kimlik: <code>{{ cid }}</code></p>
+    {% else %}<label>Kimlik <input type="text" name="id" value="{{ values.id }}" required pattern="[a-z0-9][a-z0-9-]{0,39}"></label>{% endif %}
+    <label>Tür
+      <select name="kind">{% for k, label in kinds %}<option value="{{ k }}"{% if k == values.kind %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+    </label>
+    <label>Görünen ad <input type="text" name="display_name" value="{{ values.display_name }}"></label>
+    <label>Temel URL <input type="text" name="base_url" value="{{ values.base_url }}" placeholder="{{ base_url_placeholder }}"></label>
+    <label>OpenRouter Referer <input type="text" name="openrouter_referer" value="{{ values.openrouter_referer }}"></label>
+    <label>OpenRouter başlığı <input type="text" name="openrouter_title" value="{{ values.openrouter_title }}"></label>
+    <label><input type="checkbox" name="enabled" value="on"{% if values.enabled %} checked{% endif %}> Etkin</label>
+    <label>API anahtarı <input type="password" name="api_key" value="" autocomplete="new-password"></label>
+    {% if key_status %}{% include "_key_status.html" %}{% else %}<p class="key-status">Anahtar yok</p>{% endif %}
+    <button type="submit">Kaydet</button>
+  </form>
+  {% if cid %}
+    {% if stored and stored.api_key_ct %}
+    <form method="post" action="/connections/{{ cid }}/remove-key"
+          hx-post="/connections/{{ cid }}/remove-key" hx-target="#connection-section" hx-swap="outerHTML"
+          hx-confirm="Kayıtlı anahtar silinsin mi?">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit">Kayıtlı anahtarı sil</button>
+    </form>
+    {% endif %}
+    <form method="post" action="/connections/{{ cid }}/delete"
+          hx-post="/connections/{{ cid }}/delete" hx-target="#connection-section" hx-swap="outerHTML"
+          hx-confirm="Bağlantı silinsin mi?">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit">Bağlantıyı sil</button>
+    </form>
+    {% if users %}<p class="hint">Kullanan özellikler: {{ users|join(", ") }}</p>{% endif %}
+  {% endif %}
+  {% endif %}
+</section>

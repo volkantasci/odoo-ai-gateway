@@ -16,7 +16,17 @@
       <button type="submit">Çıkış</button>
     </form>
     {% endif %}
+    {% if csrf_token %}
+    <nav>
+      <a href="/">Genel bakış</a>
+      <a href="/connections">Bağlantılar</a>
+      <a href="/features">Özellikler</a>
+      <a href="/ocr">OCR</a>
+      <a href="/settings">Ayarlar</a>
+    </nav>
+    {% endif %}
     <h1>{{ title }}</h1>
+    {% for banner in banners or [] %}<p class="notice error banner" role="alert">{{ banner }}</p>{% endfor %}
     {% block content %}{% endblock %}
   </main>
 </body>

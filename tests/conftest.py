@@ -53,7 +53,15 @@ def _admin_client(tmp_path, password_hash_file, master_key, store, *, secure=Fal
     app = create_admin_app(settings, registry=registry, store=store)
     client = TestClient(app, base_url=ADMIN_ORIGIN, headers={"Origin": ADMIN_ORIGIN})
     client.password = password_hash_file[1]
+    client.registry = registry
+    client.__enter__()  # one persistent event loop for the registry's tasks
+    client.portal.call(registry.start)
     return client
+
+
+def _close(client) -> None:
+    client.portal.call(client.registry.close)
+    client.__exit__(None, None, None)
 
 
 def _log_in(client) -> None:
@@ -73,12 +81,16 @@ def _log_in(client) -> None:
 
 @pytest.fixture
 def admin_client(tmp_path, password_hash_file, master_key_file, store):
-    return _admin_client(tmp_path, password_hash_file, master_key_file, store)
+    client = _admin_client(tmp_path, password_hash_file, master_key_file, store)
+    yield client
+    _close(client)
 
 
 @pytest.fixture
 def admin_client_secure(tmp_path, password_hash_file, master_key_file, store):
-    return _admin_client(tmp_path, password_hash_file, master_key_file, store, secure=True)
+    client = _admin_client(tmp_path, password_hash_file, master_key_file, store, secure=True)
+    yield client
+    _close(client)
 
 
 @pytest.fixture
@@ -91,4 +103,5 @@ def logged_in(admin_client):
 def logged_in_no_key(tmp_path, password_hash_file, store):
     client = _admin_client(tmp_path, password_hash_file, str(tmp_path / "missing.key"), store)
     _log_in(client)
-    return client
+    yield client
+    _close(client)

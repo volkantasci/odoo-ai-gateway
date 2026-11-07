@@ -239,3 +239,22 @@ def test_reencrypt_all_rolls_back_on_failure(store, tmp_path):
     with pytest.raises(KeyUnavailable):
         store.reencrypt_all(Keyring.load(other, None))
     assert store.snapshot() == before
+
+
+def test_takeover_audit_marks_copied_key_via_takeover(store):
+    from dataclasses import replace as _replace
+
+    from app.runtime_config import StoreConnection
+    from app.store import AuditContext
+
+    before = store.snapshot()
+    conn = StoreConnection(
+        id="c1", kind="openai", display_name=None, base_url=None, openrouter_referer=None,
+        openrouter_title=None, env_fallback=None, api_key_ct=b"ct", api_key_nonce=b"n" * 12,
+        api_key_kid="k", api_key_set_at="2026-11-07T10:00:00Z", enabled=True,
+        created_at="2026-11-07T10:00:00Z", updated_at="2026-11-07T10:00:00Z",
+    )
+    after = _replace(before, connections={"c1": conn})
+    store.persist(before, after, AuditContext("admin", "127.0.0.1", "takeover"))
+    changes = store.list_audit(1)[0].changes
+    assert {"field": "api_key", "change": "set", "via": "takeover"} in changes

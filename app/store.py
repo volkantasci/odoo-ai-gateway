@@ -208,6 +208,11 @@ class Store:
 
     def persist(self, before: StoreSnapshot, after: StoreSnapshot, audit: AuditContext) -> int:
         changes = diff(before, after)
+        if audit.action == "takeover":
+            for ec in changes:
+                for entry in ec.changes:
+                    if entry.get("field") == "api_key" and entry.get("change") == "set":
+                        entry["via"] = "takeover"
         now = _now()
         with self._write() as db:
             current = int(

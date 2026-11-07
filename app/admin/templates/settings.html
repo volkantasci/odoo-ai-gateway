@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Ayarlar{% endblock %}
+{% block content %}
+<p class="hint">Boş bırakılan alan geçersiz kılmayı kaldırır; ortamdan gelen değer geçerli olur.</p>
+{% include "_settings_form.html" %}
+<section class="card">
+  <h2>Ortam dosyaları</h2>
+  <form method="post" action="/reload-env" hx-post="/reload-env" hx-swap="outerHTML">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Ortam dosyalarını yeniden oku</button>
+  </form>
+</section>
+{% endblock %}

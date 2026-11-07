@@ -8,3 +8,17 @@ form.logout { float: right; }
 .notice { padding: 0.5rem 0.75rem; border-radius: 4px; }
 .notice.error { background: #fde8e8; color: #8a1c1c; }
 .notice.ok { background: #e3f4e6; color: #1b5e28; }
+nav { display: flex; gap: 1rem; margin-bottom: 1rem; }
+.card { background: #fff; border: 1px solid #d7dbe2; border-radius: 6px; padding: 0.75rem 1rem; margin: 1rem 0; }
+.card form { display: grid; gap: 0.5rem; }
+.card label { display: grid; gap: 0.25rem; }
+.card input[type="text"], .card select { padding: 0.4rem; font-size: 1rem; }
+table { width: 100%; border-collapse: collapse; background: #fff; }
+th, td { text-align: left; padding: 0.4rem 0.5rem; border-bottom: 1px solid #e3e6eb; vertical-align: top; }
+.badge { display: inline-block; padding: 0 0.4rem; border-radius: 3px; font-size: 0.8rem; background: #e6e9ef; }
+.badge-store { background: #d6ecff; }
+.badge-env { background: #fdf0c8; }
+.badge-file { background: #e1f3dd; }
+.effective, .hint, .key-status, .via { font-size: 0.85rem; color: #4a5365; }
+.notice.warn { background: #fff4d6; color: #5c4400; }
+.banner { margin: 0 0 1rem; }

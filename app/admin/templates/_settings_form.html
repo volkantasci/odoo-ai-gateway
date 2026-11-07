@@ -1,0 +1,16 @@
+{% from "_macros.html" import tri, effective %}
+<section class="card" id="{{ settings_sid }}">
+  {% with notice=settings_notice, errors=settings_errors %}{% include "_errors.html" %}{% endwith %}
+  <form method="post" action="/settings" hx-post="/settings" hx-target="#{{ settings_sid }}" hx-swap="outerHTML">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="page" value="{{ settings_page }}">
+    {% for s in settings_fields %}
+    <label>{{ s.label }}
+      {% if s.kind == "bool" %}{{ tri(s.key, s.value, s.placeholder) }}
+      {% else %}<input type="text" name="{{ s.key }}" value="{{ s.value }}" placeholder="{{ s.placeholder }}" autocomplete="off">{% endif %}
+    </label>
+    {{ effective(s.effective, s.src) }}
+    {% endfor %}
+    <button type="submit">Kaydet</button>
+  </form>
+</section>

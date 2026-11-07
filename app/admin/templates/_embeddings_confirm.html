@@ -1,0 +1,13 @@
+{# context: confirm (list of (name, value)), confirm_action, confirm_target #}
+<div class="notice warn confirm" role="alertdialog">
+  <p><strong>Gömme ayarı değişiyor.</strong> Efektif gömme modeli, boyutu veya temel URL değişirse
+  Odoo'da kayıtlı vektörler kullanılamaz hale gelir; tüm kayıtların yeniden indekslenmesi gerekir.</p>
+  <form method="post" action="{{ confirm_action }}"
+        hx-post="{{ confirm_action }}" hx-target="#{{ confirm_target }}" hx-swap="outerHTML">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% for name, value in confirm %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+    <input type="hidden" name="confirm_embeddings_change" value="1">
+    <button type="submit">Anladım, değişikliği uygula</button>
+  </form>
+  {% if has_key_note %}<p class="hint">Güvenlik nedeniyle anahtar alanı yeniden doldurulmaz; anahtarı değiştirdiyseniz onaydan sonra tekrar girin.</p>{% endif %}
+</div>

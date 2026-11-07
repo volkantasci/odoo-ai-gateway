@@ -1,0 +1,8 @@
+{% macro tri(name, value, env_label) %}
+<select name="{{ name }}">
+  <option value="inherit"{% if value == "inherit" %} selected{% endif %}>Ortamdan ({{ env_label }})</option>
+  <option value="on"{% if value == "on" %} selected{% endif %}>Açık</option>
+  <option value="off"{% if value == "off" %} selected{% endif %}>Kapalı</option>
+</select>
+{% endmacro %}
+{% macro effective(value, src) %}<span class="effective">Etkin: <strong>{{ value|fmt }}</strong> {{ src|source_badge }}</span>{% endmacro %}
