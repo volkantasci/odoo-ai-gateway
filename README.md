@@ -381,14 +381,15 @@ Sayfalar: Genel bakış, Bağlantılar, Özellikler, OCR, Ayarlar, Geçmiş.
 
 ### Erişim: SSH tüneli
 
-Panel, container içinde `0.0.0.0:8001` üzerinde dinler; quadlet bunu host'ta yalnızca
+Panel yalnızca `ADMIN_ENABLED=true` ise başlar (varsayılan `false`; değer
+`deploy/gateway.env.example` dosyasından gelir). Panel, container içinde `0.0.0.0:8001` üzerinde dinler; quadlet bunu host'ta yalnızca
 `127.0.0.1:8001` olarak yayımlar. Kendi makinenizden:
 
 ```bash
 ssh -L 8001:127.0.0.1:8001 <host>
 ```
 
-Ardından tarayıcıda `http://127.0.0.1:8001` açın; kullanıcı adı `admin`'dir. Yerel
+Ardından tarayıcıda `http://127.0.0.1:8001` açın; giriş yalnızca parola ile yapılır (kullanıcı adı yoktur). Yerel
 tarafta farklı bir port kullanırsanız (örneğin `-L 9001:127.0.0.1:8001`),
 `gateway.env` içindeki `ADMIN_ALLOWED_HOSTS` değerine o host:port çiftini de ekleyin
 (varsayılan `127.0.0.1:8001,localhost:8001`) ve container'ı yeniden başlatın.
@@ -439,8 +440,21 @@ podman run --rm -it --userns=keep-id --user 1005:1005 \
 ```
 
 `hash-password` parolayı iki kez, ekrana yansıtmadan sorar; en az 12 karakter
-gerekir. Parola özeti dosyası her girişte yeniden okunur; değiştirmek için yeniden
-başlatma gerekmez.
+gerekir. Komut var olan dosyanın üzerine yazmaz ve `mv` bind mount'u bozar (aşağıya
+bakın); bu yüzden parolayı değiştirmek için:
+
+```bash
+podman run --rm -it --userns=keep-id --user 1005:1005 \
+  -v ~/services/myodoo/secrets:/out:Z \
+  localhost/myodoo-ai-gateway:local \
+  python -m app.admin hash-password --output /out/gateway_admin_password_hash.new
+cd ~/services/myodoo/secrets
+cat gateway_admin_password_hash.new > gateway_admin_password_hash
+rm gateway_admin_password_hash.new
+```
+
+Parola özeti dosyası her girişte yeniden okunur; yerinde yeniden yazma sonrası
+yeniden başlatma gerekmez.
 
 ### Veri dizini
 
@@ -472,6 +486,8 @@ girilmelidir.
 
 Sıra önemlidir:
 
+0. Birim, `mv` sonrasındaki 3. adımdaki yeniden başlatmaya kadar eski anahtarla
+   çalışmaya devam eder.
 1. Eski anahtarı yedekleyin, sonra yeni anahtar için yer açın ve yeni anahtarı üretin
    (komut var olan dosyanın üzerine yazmaz):
 
@@ -503,8 +519,9 @@ Sıra önemlidir:
    ```
 
    Bazı anahtarlar çözülemezse komut hiçbir şeyi değiştirmeden hata verir.
-5. Çalışan gateway'e yeni anahtarı okutun: panelde **"Ortam dosyalarını yeniden oku"**
-   düğmesi veya container yeniden başlatma.
+5. 3. adımdaki yeniden başlatma yeni anahtarı zaten yüklediği için ek bir okutma
+   gerekmez; anahtar dosyalarını sonradan yerinde değiştirirseniz panelde
+   **"Ortam dosyalarını yeniden oku"** düğmesi (veya yeniden başlatma) kullanılır.
 6. `Volume=...gateway_master_key_previous` satırını ve
    `GATEWAY_MASTER_KEY_PREVIOUS_FILE` değişkenini kaldırın, birimi yeniden başlatın.
    Eski anahtar dosyasını, yedekleri doğruladıktan sonra silin.
@@ -522,8 +539,9 @@ cat yeni_anahtar > ~/services/myodoo/secrets/deepseek_api_key
 Ardından panelde **"Ortam dosyalarını yeniden oku"** düğmesine basın. Bu işlem
 `*_FILE` secret dosyalarını ve ana anahtar dosyalarını yeniden okur. Ortam
 değişkenleri (`gateway.env`) için container'ın yeniden başlatılması gerekir.
-(`gen-master-key` ve `hash-password` var olan dosyayı ezmediği için, yeni dosya
-adıyla çalışır; bkz. ana anahtar döndürme.)
+`gen-master-key` ve `hash-password` var olan dosyayı ezmediği için yeni bir `.new`
+dosyasına yazılıp `cat yeni > mevcut` ile yerinde kopyalanır ve `.new` silinir
+(parola için yukarıdaki örnek; ana anahtar için "Ana anahtar döndürme").
 
 ### Anahtarlarla çalışma kuralları
 
