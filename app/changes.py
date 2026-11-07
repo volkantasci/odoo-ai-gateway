@@ -23,6 +23,7 @@ from app.resolve import (
     ENV_DEFAULT_CONNECTION,
     FOLLOWS_CHAT,
     GLOBAL_KEYS,
+    RESERVED_CONNECTION_IDS,
     STORE_KINDS,
 )
 from app.runtime_config import (
@@ -166,7 +167,11 @@ def _now() -> str:
 
 
 def _check_id(connection_id: str) -> None:
-    if connection_id.startswith("env:") or not CONNECTION_ID_RE.match(connection_id):
+    if (
+        connection_id.startswith("env:")
+        or connection_id in RESERVED_CONNECTION_IDS
+        or not CONNECTION_ID_RE.match(connection_id)
+    ):
         raise ChangeRejected(
             "Bağlantı kimliği küçük harf, rakam ve tire içermeli, harf veya rakamla "
             "başlamalı ve en fazla 40 karakter olmalıdır."

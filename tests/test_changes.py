@@ -162,7 +162,7 @@ def test_upsert_connection_creates_and_updates_preserving_key(kr):
     assert s3.connections["c1"].created_at == c.created_at
 
 
-@pytest.mark.parametrize("cid", ["env:text", "Bad", "", "-x", "a" * 41])
+@pytest.mark.parametrize("cid", ["env:text", "Bad", "", "-x", "a" * 41, "new"])
 def test_upsert_connection_rejects_bad_id(cid):
     with pytest.raises(ChangeRejected):
         new_conn(cid)(StoreSnapshot.empty())

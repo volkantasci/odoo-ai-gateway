@@ -13,6 +13,7 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse
 
+import httpx
 from pydantic import SecretStr
 
 from .config import Settings
@@ -305,6 +306,9 @@ def _env_routes(
 
 STORE_KINDS = ("deepseek", "openrouter", "openai", "openai_compatible", "datalab")
 CONNECTION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+# "new" is the admin route that opens the create form; a connection with that id
+# would be unreachable.
+RESERVED_CONNECTION_IDS = frozenset({"new"})
 GLOBAL_KEYS = _GLOBAL_KEYS
 
 # Environment connection each feature uses unless the store points it elsewhere.
@@ -372,8 +376,19 @@ _GLOBAL_RULES: dict[str, tuple[Callable[[Any], bool], Callable[[Any], Any]]] = {
 def _http_url(value: Any) -> bool:
     if not isinstance(value, str):
         return False
-    parsed = urlparse(value)
-    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+    try:
+        parsed = urlparse(value)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return False
+        parsed.port  # noqa: B018 - raises ValueError on a non-numeric or out-of-range port
+        url = httpx.URL(value)
+    except (ValueError, httpx.InvalidURL):
+        return False
+    return bool(url.host)
+
+
+def _header_text(value: str | None) -> bool:
+    return value is None or (value.isascii() and value.isprintable())
 
 
 def _store_value_source(source: ValueSource | None, via: str) -> ValueSource:
@@ -389,12 +404,26 @@ def _build_store_connection(
     errors: list[str],
 ) -> ConnectionConfig:
     cid = sc.id
-    if not CONNECTION_ID_RE.match(cid) or cid.startswith("env:"):
+    if (
+        not CONNECTION_ID_RE.match(cid)
+        or cid.startswith("env:")
+        or cid in RESERVED_CONNECTION_IDS
+    ):
         errors.append(f"Bağlantı kimliği geçersiz: {cid!r}.")
     if sc.kind not in STORE_KINDS:
         errors.append(f"{cid}: bağlantı türü geçersiz: {sc.kind!r}.")
     if sc.base_url and not _http_url(sc.base_url):
-        errors.append(f"{cid}: temel URL http veya https ile başlamalıdır.")
+        errors.append(f"{cid}: temel URL geçerli bir http veya https adresi olmalıdır.")
+    if sc.kind == "openrouter":
+        if not (_header_text(sc.openrouter_referer) and _header_text(sc.openrouter_title)):
+            errors.append(
+                f"{cid}: OpenRouter Referer ve Başlık yalnızca yazdırılabilir ASCII "
+                "karakterler içerebilir."
+            )
+        if sc.openrouter_referer and not _http_url(sc.openrouter_referer):
+            errors.append(
+                f"{cid}: OpenRouter Referer geçerli bir http veya https adresi olmalıdır."
+            )
     fallback = None
     if sc.env_fallback:
         fallback = env_conns.get(sc.env_fallback)

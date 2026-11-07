@@ -457,3 +457,89 @@ def test_keyring_close_unregisters_scrub(master_key_file):
     assert text not in scrub(f"x {text}")
     ring.close()
     assert text in scrub(f"x {text}")
+
+
+async def test_apply_with_malformed_url_is_rejected_and_state_unchanged(store, master_key_file):
+    registry = RuntimeRegistry(store_settings(store, master_key_file), store=store)
+    await registry.start()
+    current, generation = registry.current, registry.generation
+    before = store.snapshot()
+    result = await registry.apply(
+        [conn_op(kind="openai_compatible", base_url="http://good.example:80a/v1"),
+         route_op(connection_id="c1", model="m")],
+        CTX,
+    )
+    assert not result.ok and "URL" in result.errors[0]
+    assert registry.current is current and registry.generation == generation
+    assert store.snapshot() == before
+    await registry.close()
+
+
+async def test_apply_build_failure_rolls_back_before_persist(store, master_key_file, monkeypatch):
+    import app.registry as registry_mod
+
+    registry = RuntimeRegistry(store_settings(store, master_key_file), store=store)
+    await registry.start()
+    current, generation = registry.current, registry.generation
+    before = store.snapshot()
+
+    def boom(*a, **k):
+        raise httpx.InvalidURL("bad")
+
+    monkeypatch.setattr(registry_mod, "GatewayService", boom)
+    result = await registry.apply([conn_op(), route_op(connection_id="c1", model="m")], CTX)
+    assert not result.ok and result.errors and "yapılandırma" in result.errors[0].lower()
+    assert registry.current is current
+    assert registry.generation == generation  # only bumped after a successful build
+    assert store.snapshot() == before and store.snapshot().config_version == 0
+    await registry.close()
+
+
+async def test_start_survives_bad_url_already_in_store(store, master_key_file):
+    from app.runtime_config import StoreConnection
+
+    bad = StoreSnapshot(
+        connections={"c1": StoreConnection(
+            id="c1", kind="openai_compatible", display_name=None,
+            base_url="http://good.example:80a/v1", openrouter_referer=None,
+            openrouter_title=None, env_fallback=None, api_key_ct=None, api_key_nonce=None,
+            api_key_kid=None, api_key_set_at=None, enabled=True,
+            created_at="2026-11-07T10:00:00Z", updated_at="2026-11-07T10:00:00Z")},
+    )
+    store.persist(store.snapshot(), bad, CTX)
+    registry = RuntimeRegistry(store_settings(store, master_key_file), store=store)
+    await registry.start()
+    assert registry.startup_warning
+    assert registry.config.chat_params().temperature == 0.2
+    await registry.close()
+
+
+async def test_start_falls_back_when_build_or_snapshot_fails(store, master_key_file, monkeypatch):
+    import json
+
+    registry = RuntimeRegistry(store_settings(store, master_key_file), store=store)
+
+    def bad_json(self):
+        raise json.JSONDecodeError("x", "doc", 0)
+
+    monkeypatch.setattr(Store, "snapshot", bad_json)
+    await registry.start()
+    assert registry.startup_warning
+    await registry.close()
+
+    monkeypatch.undo()
+    registry2 = RuntimeRegistry(store_settings(store, master_key_file), store=store)
+    real = registry2._build
+    calls = []
+
+    def flaky(config):
+        calls.append(1)
+        if len(calls) == 1:
+            raise httpx.InvalidURL("bad")
+        return real(config)
+
+    registry2._build = flaky
+    await registry2.start()
+    assert registry2.startup_warning and len(calls) == 2
+    assert registry2.generation == 1
+    await registry2.close()

@@ -24,6 +24,10 @@ _WRITE_FAILED = (
     "Değişiklik kaydedilemedi: veritabanı yazılamadı. Daha sonra yeniden deneyin; "
     "mevcut yapılandırma korundu."
 )
+_UNBUILDABLE = (
+    "Yapılandırma kurulamadı: değerlerden biri (örneğin bir URL) geçersiz. "
+    "Mevcut yapılandırma korundu."
+)
 _STALE = "Yapılandırma başka bir yerden değişti. Sayfayı yenileyip yeniden deneyin."
 
 
@@ -100,8 +104,8 @@ class RuntimeRegistry:
         return self._jobs
 
     def _build(self, config: RuntimeConfig) -> GatewayService:
-        self._generation += 1
-        service = GatewayService(config, jobs=self._jobs, generation=self._generation)
+        service = GatewayService(config, jobs=self._jobs, generation=self._generation + 1)
+        self._generation += 1  # only after a successful build
         self._live.add(service)
         register_secrets(service, config.secrets())
         return service
@@ -113,27 +117,37 @@ class RuntimeRegistry:
             try:
                 snapshot = self.store.snapshot()
                 result = resolve(self.settings, snapshot, self.keyring)
-            except sqlite3.Error:
+            except (sqlite3.Error, ValueError, RuntimeError):
                 _logger.error("configuration store unreadable; using environment only")
                 self.startup_warning = "Yapılandırma deposu okunamadı; yalnızca ortam kullanılıyor."
             else:
                 if result.config is not None:
-                    self._current = self._build(result.config)
-                    return
-                _logger.error(
-                    "stored configuration invalid; using environment only: %s", result.errors[0]
-                )
-                self.startup_warning = (
-                    "Kayıtlı yapılandırma geçersiz; yalnızca ortam kullanılıyor: "
-                    + result.errors[0]
-                )
+                    try:
+                        self._current = self._build(result.config)
+                        return
+                    except Exception:  # noqa: BLE001 - any build failure must not stop startup
+                        _logger.error("stored configuration unusable; using environment only")
+                        self.startup_warning = (
+                            "Kayıtlı yapılandırma kurulamadı; yalnızca ortam kullanılıyor."
+                        )
+                else:
+                    _logger.error(
+                        "stored configuration invalid; using environment only: %s",
+                        result.errors[0],
+                    )
+                    self.startup_warning = (
+                        "Kayıtlı yapılandırma geçersiz; yalnızca ortam kullanılıyor: "
+                        + result.errors[0]
+                    )
         self._current = self._build(as_runtime_config(self.settings))
 
     def acquire(self) -> Lease:
         return Lease(self.current)
 
     async def swap(self, config: RuntimeConfig) -> GatewayService:
-        new = self._build(config)
+        return self._install(self._build(config))
+
+    def _install(self, new: GatewayService) -> GatewayService:
         old = self._current
         self._current = new
         for callback in list(self.on_swap):
@@ -197,15 +211,29 @@ class RuntimeRegistry:
                 return await self._reject(ctx, result.errors)
             if not diff(before, after):
                 return ApplyResult(True, [], before.config_version)
+            # Build the candidate bundle BEFORE persisting so the store never holds
+            # a configuration that cannot be built.
+            try:
+                candidate = self._build(result.config)
+            except Exception:  # noqa: BLE001 - e.g. httpx.InvalidURL from client construction
+                _logger.warning("candidate configuration could not be built; change rejected")
+                return await self._reject(ctx, [_UNBUILDABLE])
             try:
                 version = await asyncio.to_thread(store.persist, before, after, ctx)
             except StaleSnapshot:
+                await self._discard(candidate)
                 return ApplyResult(False, [_STALE], None)
             except sqlite3.Error:
+                await self._discard(candidate)
                 _logger.warning("configuration store write failed; old configuration kept")
                 return ApplyResult(False, [_WRITE_FAILED], None)
-            await self.swap(result.config)
+            self._install(candidate)
             return ApplyResult(True, [], version)
+
+    async def _discard(self, service: GatewayService) -> None:
+        await service.close()
+        self._live.discard(service)
+        unregister_secrets(service)
 
     async def reload_env(self, ctx: AuditContext) -> ApplyResult:
         """Re-read secret files and master key files, then rebuild (spec 5.6)."""

@@ -406,3 +406,52 @@ def test_reasoning_enabled_follows_stored_model(kr):
     cfg = resolve(s, ssnap(routes=[sroute("chat.reasoning", model="r1")]), kr).config
     assert cfg.routes["chat.reasoning"].enabled is True
     assert cfg.routes["chat.reasoning"].model == "r1"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://good.example:80a/v1",
+        "http://host:abc",
+        "https://exämple..com",
+        "http://ho\tst/v1",
+        "http://[::1",
+        "http://host:99999",
+    ],
+)
+def test_malformed_base_url_is_a_turkish_validation_error(kr, url):
+    snap = ssnap([sconn(kind="openai_compatible", base_url=url)])
+    assert "temel URL" in _errors(snap, kr)
+    webhook = ssnap(settings={"odoo_webhook_base_url": url})
+    assert resolve(_plain(), webhook, kr).config is None
+
+
+def test_well_formed_base_urls_accepted(kr):
+    for url in ("http://good.example:80/v1", "https://exämple.com/v1", "http://[::1]:8080"):
+        snap = ssnap([sconn(kind="openai_compatible", base_url=url)])
+        assert resolve(_plain(), snap, kr).errors == [], url
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("openrouter_referer", "Voslo Yapay Zekâ"),
+        ("openrouter_title", "Voslo Yapay Zekâ"),
+        ("openrouter_title", "tab\there"),
+        ("openrouter_referer", "voslo.example"),
+        ("openrouter_referer", "ftp://voslo.example"),
+    ],
+)
+def test_openrouter_headers_must_be_printable_ascii(kr, field, value):
+    snap = ssnap([sconn(kind="openrouter", **{field: value})])
+    assert "OpenRouter" in _errors(snap, kr)
+
+
+def test_valid_openrouter_headers_accepted(kr):
+    snap = ssnap([sconn(kind="openrouter", openrouter_referer="https://voslo.example",
+                        openrouter_title="Voslo AI")])
+    assert resolve(_plain(), snap, kr).errors == []
+
+
+def test_reserved_connection_id_new(kr):
+    assert "kimliği" in _errors(ssnap([sconn("new", "openai")]), kr)
