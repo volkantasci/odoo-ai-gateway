@@ -47,6 +47,7 @@ class GatewayService:
         config = as_runtime_config(config)
         self.config = config
         self.generation = generation
+        self.in_flight = 0
         g = config.globals
         chat_conn = config.connection("chat")
         self.chat = self._chat_client(config, chat_conn)
@@ -73,6 +74,15 @@ class GatewayService:
         self._callback_client = httpx.AsyncClient(
             timeout=httpx.Timeout(g.callback_timeout_seconds),
         )
+
+    @property
+    def busy(self) -> bool:
+        return self.in_flight > 0 or bool(self.ocr.tasks)
+
+    def grace_seconds(self) -> float:
+        g = self.config.globals
+        longest = max(g.request_timeout_seconds, self.config.ocr_engine_params().timeout_seconds)
+        return 2 * longest + 60
 
     @staticmethod
     def _key(conn: ConnectionConfig) -> str | None:

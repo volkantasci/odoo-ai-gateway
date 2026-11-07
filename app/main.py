@@ -18,7 +18,7 @@ from .protocol import (
     jsonrpc_error,
     jsonrpc_success,
 )
-from .resolve import as_runtime_config
+from .registry import Lease, RuntimeRegistry
 from .service import GatewayService
 
 _logger = logging.getLogger("odoo_ai_gateway")
@@ -32,15 +32,27 @@ def configure_logging(settings: Settings) -> None:
     )
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
-    runtime_settings = settings or get_settings()
+def create_app(
+    settings: Settings | None = None, *, registry: RuntimeRegistry | None = None
+) -> FastAPI:
+    runtime_settings = settings or (registry.settings if registry else get_settings())
     configure_logging(runtime_settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        config = as_runtime_config(runtime_settings)
-        app.state.service = GatewayService(config)
+        own = registry is None
+        reg = registry if registry is not None else RuntimeRegistry(runtime_settings)
+        if own:
+            await reg.start()
+
+        def on_swap(service: GatewayService) -> None:
+            app.state.service = service
+
+        reg.on_swap.append(on_swap)
+        app.state.registry = reg
+        app.state.service = reg.current
         app.state.tasks = set()
+        config = reg.config
         _logger.info(
             "Gateway başladı: provider=%s model=%s embeddings=%s/%s transcription=%s",
             config.connection("chat").kind,
@@ -57,7 +69,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 task.cancel()
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
-            await app.state.service.close()
+            if on_swap in reg.on_swap:
+                reg.on_swap.remove(on_swap)
+            if own:
+                await reg.close()
 
     app = FastAPI(
         title="Odoo AI Gateway",
@@ -68,14 +83,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
 
-    def service(request: Request) -> GatewayService:
-        return request.app.state.service
-
     async def handle_jsonrpc(
         request: Request,
         handler: Callable[[GatewayService, dict[str, Any]], Awaitable[Any]],
     ) -> JSONResponse:
         request_id: Any = None
+        lease = request.app.state.registry.acquire()
         try:
             body = await request.json()
             if not isinstance(body, dict):
@@ -86,7 +99,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             params = body.get("params") or {}
             if not isinstance(params, dict):
                 raise BadRequest("JSON-RPC params alanı bir nesne olmalıdır.")
-            result = await handler(service(request), params)
+            result = await handler(lease.service, params)
             return JSONResponse(jsonrpc_success(result, request_id))
         except GatewayError as exc:
             _logger.warning("JSON-RPC hatası: %s (%s)", exc.name, exc.message)
@@ -99,15 +112,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     request_id,
                 )
             )
+        finally:
+            lease.release()
 
-    async def schedule_completion(app: FastAPI, params: dict[str, Any]) -> dict[str, Any]:
+    async def schedule_completion(
+        app: FastAPI, svc: GatewayService, params: dict[str, Any]
+    ) -> dict[str, Any]:
         if not params.get("request_uuid") or not params.get("webhook_secret"):
             raise BadRequest("Asenkron istek için request_uuid ve webhook_secret zorunludur.")
-        task = asyncio.create_task(
-            app.state.service.complete_and_callback(copy.deepcopy(params))
-        )
+        # The task keeps its own lease until the callback has been posted.
+        lease = Lease(svc)
+        task = asyncio.create_task(svc.complete_and_callback(copy.deepcopy(params)))
         app.state.tasks.add(task)
         task.add_done_callback(app.state.tasks.discard)
+        task.add_done_callback(lambda _t: lease.release())
         return {}
 
     @app.get("/healthz")
@@ -150,7 +168,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def get_completions(request: Request) -> JSONResponse:
         return await handle_jsonrpc(
             request,
-            lambda svc, params: schedule_completion(request.app, params),
+            lambda svc, params: schedule_completion(request.app, svc, params),
         )
 
     @app.post("/api/odoo_ai/1/get_default_embedding_model")
