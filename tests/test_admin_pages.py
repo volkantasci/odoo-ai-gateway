@@ -115,11 +115,18 @@ def test_delete_connection_in_use_refused(logged_in):
     post(logged_in, "/features/chat", {"connection_id": "c1"})
     r = post(logged_in, "/connections/c1/delete")
     assert "kullanılıyor" in r.text
+    assert re.search(r'name="enabled"[^>]*checked', r.text)  # form must not lose "Etkin"
     assert "c1" in cfg(logged_in).connections
     post(logged_in, "/features/chat", {"connection_id": ""})
     r = post(logged_in, "/connections/c1/delete")
     assert r.status_code in (200, 303)
     assert "c1" not in cfg(logged_in).connections
+
+
+def test_remove_key_error_keeps_enabled_checked(logged_in):
+    make_conn(logged_in)
+    r = post(logged_in, "/connections/c1/remove-key")
+    assert re.search(r'name="enabled"[^>]*checked', r.text)
 
 
 def test_env_connection_not_editable(logged_in):

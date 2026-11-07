@@ -272,7 +272,10 @@ def _section_ctx(
             "openrouter_referer", stored.openrouter_referer if stored else ""
         ),
         "openrouter_title": val("openrouter_title", stored.openrouter_title if stored else ""),
-        "enabled": (form.get("enabled") == "on") if form else (stored.enabled if stored else True),
+        "enabled": (
+            form.get("enabled") == "on" if "kind" in form
+            else (stored.enabled if stored else True)
+        ),
     }
     suggestion = re.sub(r"[^a-z0-9-]", "", (cid or "").removeprefix("env:").lower()) or "baglanti"
     return _ctx(
