@@ -25,6 +25,7 @@ from .protocol import (
 from .provider import ChatClient, OpenAICompatibleClient
 from .resolve import as_runtime_config
 from .runtime_config import ConnectionConfig, RuntimeConfig
+from .scrub import scrub
 
 _logger = logging.getLogger(__name__)
 
@@ -187,7 +188,7 @@ class GatewayService:
         except Exception as exc:  # noqa: BLE001 - always notify Odoo
             _logger.exception("AI isteği başarısız oldu: request_uuid=%s", request_uuid)
             llm_result = False
-            llm_error = str(exc)[:1000]
+            llm_error = scrub(str(exc))[:1000]
 
         url = callback_url(params, self.config)
         if not url:

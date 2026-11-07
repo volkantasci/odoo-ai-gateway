@@ -18,6 +18,7 @@ from .protocol import BadRequest, ProviderError
 from .provider import ChatClient
 from .resolve import as_runtime_config
 from .runtime_config import RuntimeConfig
+from .scrub import scrub
 
 _logger = logging.getLogger(__name__)
 
@@ -286,7 +287,7 @@ class OCRService:
             _logger.info("OCR + DeepSeek çıkarımı tamamlandı: token=%s", token)
         except Exception as exc:  # noqa: BLE001 - job must retain the error
             job["status"] = "error"
-            job["error"] = str(exc)[:1000]
+            job["error"] = scrub(str(exc))[:1000]
             _logger.exception("OCR işlemi başarısız: token=%s", token)
         await self._notify_odoo(token)
 

@@ -8,6 +8,7 @@ from typing import Any
 from .config import Settings
 from .resolve import as_runtime_config
 from .runtime_config import RuntimeConfig
+from .scrub import scrub
 
 
 class GatewayError(Exception):
@@ -38,7 +39,7 @@ class UnsupportedFeature(GatewayError):
 
 class ProviderError(GatewayError):
     def __init__(self, message: str, *, status_code: int | None = None) -> None:
-        super().__init__(message, name="ProviderError", code=-32001)
+        super().__init__(scrub(message), name="ProviderError", code=-32001)
         self.status_code = status_code
 
 

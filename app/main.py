@@ -19,6 +19,7 @@ from .protocol import (
     jsonrpc_success,
 )
 from .registry import Lease, RuntimeRegistry
+from .scrub import install_log_filter
 from .service import GatewayService
 
 _logger = logging.getLogger("odoo_ai_gateway")
@@ -30,6 +31,7 @@ def configure_logging(settings: Settings) -> None:
         level=level,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    install_log_filter()
 
 
 def create_app(

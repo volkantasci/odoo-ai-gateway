@@ -10,6 +10,7 @@ from .config import Settings
 from .ocr import InMemoryJobStore
 from .resolve import as_runtime_config
 from .runtime_config import RuntimeConfig
+from .scrub import register_secrets, unregister_secrets
 from .service import GatewayService
 
 if TYPE_CHECKING:  # the store arrives in a later task
@@ -75,6 +76,7 @@ class RuntimeRegistry:
         self._generation += 1
         service = GatewayService(config, jobs=self._jobs, generation=self._generation)
         self._live.add(service)
+        register_secrets(service, config.secrets())
         return service
 
     async def start(self) -> None:
@@ -106,6 +108,7 @@ class RuntimeRegistry:
                 )
             await old.close()
             self._live.discard(old)
+            unregister_secrets(old)
         finally:
             self._retirements.pop(old, None)
 
@@ -118,4 +121,5 @@ class RuntimeRegistry:
         self._retirements.clear()
         for service in list(self._live):
             await service.close()
+            unregister_secrets(service)
         self._live.clear()
