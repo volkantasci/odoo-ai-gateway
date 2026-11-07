@@ -275,3 +275,20 @@ def test_filter_clears_exc_info(owner):
     ScrubbingFilter().filter(record)
     assert record.exc_info is None
     assert SENTINEL not in record.exc_text
+
+
+@pytest.mark.parametrize("args", [("url", SENTINEL), ()])
+def test_mismatched_args_never_reach_stderr(owner, args, capsys):
+    logger, stream = _logger_with_stream()
+    logging.raiseExceptions = True
+    fmt = "failed for %s" if len(args) == 2 else "need %s and %s"
+    logger.error(fmt, *args) if args else logger.error(fmt, *[], **{})
+    err = capsys.readouterr().err
+    assert SENTINEL not in err
+    assert SENTINEL not in stream.getvalue()
+
+
+def test_extra_secret_arg_is_flattened(owner, capsys):
+    logger, stream = _logger_with_stream()
+    logger.error("failed for %s", "url", SENTINEL)
+    assert SENTINEL not in capsys.readouterr().err + stream.getvalue()

@@ -75,7 +75,10 @@ class ScrubbingFilter(logging.Filter):
         try:
             message = record.getMessage()
         except Exception:  # noqa: BLE001 - never lose a record over bad args
-            message = str(record.msg)
+            # Mismatched args: flatten so no handler error path can print raw args.
+            record.msg = scrub(str(record.msg))
+            record.args = None
+            message = clean = record.msg
         clean = scrub(message)
         if clean == message:
             pass  # nothing to mask: keep msg/args so structured formatters still work
