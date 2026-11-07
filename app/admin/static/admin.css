@@ -1,0 +1,10 @@
+body { font-family: system-ui, sans-serif; margin: 0; background: #f5f6f8; color: #1d2330; }
+main { max-width: 56rem; margin: 2rem auto; padding: 0 1rem; }
+h1 { font-size: 1.5rem; }
+form.login { display: grid; gap: 0.75rem; max-width: 22rem; }
+input[type="password"], input[type="text"] { padding: 0.5rem; font-size: 1rem; }
+button { padding: 0.5rem 1rem; font-size: 1rem; cursor: pointer; }
+form.logout { float: right; }
+.notice { padding: 0.5rem 0.75rem; border-radius: 4px; }
+.notice.error { background: #fde8e8; color: #8a1c1c; }
+.notice.ok { background: #e3f4e6; color: #1b5e28; }

@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Giriş{% endblock %}
+{% block content %}
+<form method="post" action="/login" class="login">
+  <input type="hidden" name="csrf_token" value="{{ login_csrf }}">
+  {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
+  <label for="password">Parola</label>
+  <input type="password" id="password" name="password" autocomplete="current-password" required autofocus>
+  <button type="submit">Giriş yap</button>
+</form>
+{% endblock %}

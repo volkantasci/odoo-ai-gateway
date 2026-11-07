@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -10,6 +12,8 @@ from fastapi.templating import Jinja2Templates
 from ..config import Settings
 from ..registry import RuntimeRegistry
 from ..store import Store
+from .auth import AdminSession, LoginThrottle, SessionManager, require_session
+from .auth import router as auth_router
 from .security import AdminSecurityMiddleware
 
 _HERE = Path(__file__).parent
@@ -28,12 +32,17 @@ def create_admin_app(
     app.state.registry = registry
     app.state.store = store
     app.state.templates = Jinja2Templates(directory=str(_HERE / "templates"))
+    app.state.throttle = LoginThrottle()
+    app.state.sessions = SessionManager(store, clock=lambda: datetime.now(UTC))
+    app.include_router(auth_router)
     app.mount("/static", StaticFiles(directory=str(_HERE / "static")), name="static")
 
     @app.get("/", response_class=HTMLResponse)
-    async def index(request: Request) -> HTMLResponse:
+    async def index(
+        request: Request, session: Annotated[AdminSession, Depends(require_session)]
+    ) -> HTMLResponse:
         return request.app.state.templates.TemplateResponse(
-            request, "base.html", {"title": "Yönetim paneli"}
+            request, "base.html", {"title": "Yönetim paneli", "csrf_token": session.csrf_token}
         )
 
     app.add_middleware(
