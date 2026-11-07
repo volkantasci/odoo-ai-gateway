@@ -144,3 +144,265 @@ def test_routes_and_feature_params_cover_the_seven_features():
     assert cfg.invoice_params().max_tokens == 12000
     off = resolve(_plain(text_reasoning_model=None)).config
     assert off.routes["chat.reasoning"].enabled is False
+
+
+# ---------------------------------------------------------------- store layer
+from dataclasses import replace  # noqa: E402
+
+from app.crypto import Keyring, connection_aad  # noqa: E402
+from app.runtime_config import StoreConnection, StoreRoute, StoreSnapshot  # noqa: E402
+
+NOW = "2026-11-07T10:00:00Z"
+
+
+def sconn(cid="c1", kind="openrouter", *, key=None, keyring=None, **kw):
+    base = dict(
+        id=cid, kind=kind, display_name=None, base_url=None, openrouter_referer=None,
+        openrouter_title=None, env_fallback=None, api_key_ct=None, api_key_nonce=None,
+        api_key_kid=None, api_key_set_at=None, enabled=True, created_at=NOW, updated_at=NOW,
+    )
+    base.update(kw)
+    if key is not None:
+        enc = keyring.encrypt(key, connection_aad(cid))
+        base.update(api_key_ct=enc.ciphertext, api_key_nonce=enc.nonce, api_key_kid=enc.kid)
+    return StoreConnection(**base)
+
+
+def sroute(feature="chat", **kw):
+    base = dict(feature=feature, connection_id=None, model=None, enabled=None, params={},
+                updated_at=NOW)
+    base.update(kw)
+    return StoreRoute(**base)
+
+
+def ssnap(conns=(), routes=(), settings=None):
+    return StoreSnapshot(
+        connections={c.id: c for c in conns}, routes={r.feature: r for r in routes},
+        settings=settings or {}, config_version=1,
+    )
+
+
+@pytest.fixture
+def kr(master_key_file):
+    return Keyring.load(master_key_file, None)
+
+
+@pytest.mark.parametrize(
+    "store_value,env_value,file_value,expected,source",
+    [
+        ("s", "e", "f", "s", "store"),
+        (None, "e", "f", "e", "env"),
+        (None, None, "f", "f", "file"),
+        (None, None, None, None, "default"),
+    ],
+)
+def test_key_precedence_through_env_fallback(
+    tmp_path, kr, store_value, env_value, file_value, expected, source
+):
+    kw = {"api_key": env_value, "api_key_file": None}
+    if file_value:
+        f = tmp_path / "k"
+        f.write_text(file_value + "\n", encoding="utf-8")
+        kw["api_key_file"] = str(f)
+    s = Settings(_env_file=None, **kw)
+    snap = ssnap(
+        [sconn("c1", "deepseek", key=store_value, keyring=kr, env_fallback="env:text")],
+        [sroute("chat", connection_id="c1")],
+    )
+    cfg = resolve(s, snap, kr).config
+    key = cfg.connections["c1"].api_key
+    assert (key.get_secret_value() if key else None) == expected
+    assert cfg.sources["connections.c1.api_key"].source == source
+    if source in ("env", "file"):
+        assert cfg.sources["connections.c1.api_key"].via == "env:text"
+    assert cfg.connection("chat").id == "c1"
+
+
+def test_route_model_override_and_clear(kr):
+    s = _plain()
+    snap = ssnap([sconn(kind="deepseek")], [sroute("chat", model="big", connection_id="c1")])
+    cfg = resolve(s, snap, kr).config
+    assert cfg.routes["chat"].model == "big"
+    assert cfg.sources["routes.chat.model"].source == "store"
+    # followers follow the chat connection and the extraction model follows the chat model
+    assert cfg.routes["ocr.extract.invoice"].connection_id == "c1"
+    assert cfg.routes["chat.reasoning"].connection_id == "c1"
+    assert cfg.routes["ocr.extract.invoice"].model == "big"
+    assert cfg.sources["routes.ocr.extract.invoice.model"] == ValueSource(
+        source="store", via="routes.chat.model"
+    )
+    cleared = ssnap([sconn(kind="deepseek")], [sroute("chat", connection_id="c1")])
+    cfg = resolve(s, cleared, kr).config
+    assert cfg.routes["chat"].model == "deepseek-chat"
+    assert cfg.sources["routes.chat.model"].source == "default"
+    s2 = _plain(text_model="env-model")
+    cfg = resolve(s2, cleared, kr).config
+    assert cfg.routes["chat"].model == "env-model"
+    assert cfg.sources["routes.chat.model"].source == "env"
+
+
+def test_param_override_is_per_param(kr):
+    s = _plain(embeddings_enabled=True, embeddings_allow_truncate=True)
+    snap = ssnap(routes=[sroute("embeddings", params={"dimensions": 768})])
+    cfg = resolve(s, snap, kr).config
+    p = cfg.embeddings_params()
+    assert p.dimensions == 768 and p.allow_truncate is True
+    assert cfg.sources["routes.embeddings.params.dimensions"].source == "store"
+    assert cfg.sources["routes.embeddings.params.allow_truncate"].source == "env"
+
+
+def test_store_settings_override_globals(kr):
+    cfg = resolve(_plain(), ssnap(settings={"callback_retries": 5}), kr).config
+    assert cfg.globals.callback_retries == 5
+    assert cfg.sources["globals.callback_retries"].source == "store"
+    assert cfg.sources["globals.request_timeout_seconds"].source == "default"
+
+
+def test_store_connection_without_fallback_uses_builtin_url(kr):
+    snap = ssnap([sconn("c1", "openrouter")], [sroute("chat", connection_id="c1")])
+    cfg = resolve(_plain(), snap, kr).config
+    conn = cfg.connections["c1"]
+    assert conn.base_url == "https://openrouter.ai/api/v1"
+    assert conn.api_key is None and conn.origin == "store"
+    assert cfg.sources["connections.c1.base_url"].source == "default"
+    assert conn.extra_headers() == {}
+    snap = ssnap(
+        [sconn("c1", "openrouter", base_url="https://x.test/v1/", openrouter_title="T")],
+        [sroute("chat", connection_id="c1")],
+    )
+    conn = resolve(_plain(), snap, kr).config.connections["c1"]
+    assert conn.base_url == "https://x.test/v1"
+    assert conn.extra_headers() == {"X-OpenRouter-Title": "T"}
+
+
+def test_undecryptable_key_falls_back_and_flags_unavailable(kr, tmp_path):
+    other_path = tmp_path / "other.key"
+    from app.crypto import generate_master_key, write_secret_file
+
+    write_secret_file(str(other_path), generate_master_key())
+    other = Keyring.load(str(other_path), None)
+    snap = ssnap(
+        [sconn("c1", "deepseek", key="stored", keyring=other, env_fallback="env:text")],
+        [sroute("chat", connection_id="c1")],
+    )
+    cfg = resolve(_plain(api_key="envkey"), snap, kr).config
+    conn = cfg.connections["c1"]
+    assert conn.key_unavailable is True
+    assert conn.api_key.get_secret_value() == "envkey"
+    # no keyring at all behaves the same
+    cfg = resolve(_plain(api_key="envkey"), snap, None).config
+    assert cfg.connections["c1"].key_unavailable is True
+    # a corrupted ciphertext also falls back
+    bad = replace(snap.connections["c1"], api_key_ct=b"junk")
+    cfg = resolve(
+        _plain(api_key=None), ssnap([bad], [sroute("chat", connection_id="c1")]), kr
+    ).config
+    assert cfg.connections["c1"].key_unavailable is True
+    assert cfg.connections["c1"].api_key is None
+
+
+def _errors(snap, kr, settings=None):
+    result = resolve(settings or _plain(), snap, kr)
+    assert result.config is None
+    return " | ".join(result.errors)
+
+
+def test_validation_errors(kr):
+    # disabled connection on a route
+    snap = ssnap([sconn(kind="deepseek", enabled=False)], [sroute("chat", connection_id="c1")])
+    assert "devre dışı" in _errors(snap, kr)
+    # missing connection
+    assert "bulunamadı" in _errors(ssnap(routes=[sroute("chat", connection_id="nope")]), kr)
+    # datalab on chat
+    snap = ssnap([sconn(kind="datalab")], [sroute("chat", connection_id="c1")])
+    assert "Datalab" in _errors(snap, kr)
+    # non-datalab on ocr.engine
+    snap = ssnap([sconn(kind="deepseek")], [sroute("ocr.engine", connection_id="c1")])
+    assert "Datalab" in _errors(snap, kr)
+    # openai_compatible without base_url on an enabled route
+    snap = ssnap([sconn(kind="openai_compatible")], [sroute("chat", connection_id="c1")])
+    assert "Temel URL" in _errors(snap, kr)
+    # ...but fine on a disabled route
+    snap = ssnap(
+        [sconn(kind="openai_compatible")],
+        [sroute("embeddings", connection_id="c1", enabled=False)],
+    )
+    assert resolve(_plain(), snap, kr).errors == []
+    # url scheme, bad kind, bad id
+    bad_url = ssnap([sconn(kind="openai_compatible", base_url="ftp://x")])
+    assert "http" in _errors(bad_url, kr)
+    assert "tür" in _errors(ssnap([sconn(kind="nope")]), kr)
+    assert "kimliği" in _errors(ssnap([sconn("env:x", "openai")]), kr)
+    assert "kimliği" in _errors(ssnap([sconn("Bad_Id", "openai")]), kr)
+    # env_fallback must exist
+    assert "ortam" in _errors(ssnap([sconn(kind="openai", env_fallback="env:zzz")]), kr).lower()
+    # unknown feature
+    assert "özellik" in _errors(ssnap(routes=[sroute("bogus")]), kr)
+
+
+@pytest.mark.parametrize(
+    "feature,params",
+    [
+        ("chat", {"temperature": 3}),
+        ("chat", {"temperature": -0.1}),
+        ("chat", {"temperature": True}),
+        ("chat", {"max_tokens": 0}),
+        ("chat", {"retries": 0}),
+        ("chat", {"retries": 11}),
+        ("chat", {"retries": 1.5}),
+        ("chat", {"bogus": 1}),
+        ("embeddings", {"dimensions": 0}),
+        ("embeddings", {"allow_truncate": "yes"}),
+        ("ocr.engine", {"mode": "x"}),
+        ("ocr.engine", {"timeout_seconds": 0}),
+        ("ocr.engine", {"poll_interval_seconds": -1}),
+        ("ocr.extract.invoice", {"max_tokens": 0}),
+        ("transcription", {"anything": 1}),
+    ],
+)
+def test_param_range_errors(kr, feature, params):
+    snap = ssnap(routes=[sroute(feature, params=params)])
+    assert resolve(_plain(), snap, kr).config is None
+
+
+def test_valid_params_accepted(kr):
+    snap = ssnap(
+        routes=[
+            sroute("chat", params={"temperature": 2, "max_tokens": 10, "retries": 10}),
+            sroute("ocr.engine", params={"mode": "accurate", "timeout_seconds": 5}),
+        ]
+    )
+    cfg = resolve(_plain(), snap, kr).config
+    assert cfg.chat_params().temperature == 2.0
+    assert cfg.ocr_engine_params().mode == "accurate"
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"request_timeout_seconds": 0},
+        {"connect_timeout_seconds": -1},
+        {"callback_retries": 0},
+        {"callback_retries": 11},
+        {"callback_timeout_seconds": 0},
+        {"ocr_webhook_timeout_seconds": 0},
+        {"ocr_webhook_enabled": "x"},
+        {"odoo_webhook_base_url": "ftp://odoo"},
+        {"unknown_key": 1},
+    ],
+)
+def test_global_setting_errors(kr, settings):
+    assert resolve(_plain(), ssnap(settings=settings), kr).config is None
+
+
+def test_always_on_routes_cannot_be_disabled(kr):
+    for feature in ("chat", "ocr.extract.invoice"):
+        snap = ssnap(routes=[sroute(feature, enabled=False)])
+        assert resolve(_plain(), snap, kr).config is None
+
+
+def test_reasoning_enabled_follows_stored_model(kr):
+    s = _plain(text_reasoning_model=None)
+    cfg = resolve(s, ssnap(routes=[sroute("chat.reasoning", model="r1")]), kr).config
+    assert cfg.routes["chat.reasoning"].enabled is True
+    assert cfg.routes["chat.reasoning"].model == "r1"

@@ -118,6 +118,10 @@ class Keyring:
             scrub.register_secrets(ring, secrets_to_hide)
         return ring
 
+    def close(self) -> None:
+        """Stop masking this keyring's key text (call when it is replaced)."""
+        scrub.unregister_secrets(self)
+
     def encrypt(self, plaintext: str, aad: bytes) -> EncryptedValue:
         if self.current_kid is None:
             raise KeyUnavailable("Ana anahtar kullanılamıyor.")

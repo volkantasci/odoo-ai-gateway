@@ -114,6 +114,13 @@ class Settings(BaseSettings):
     max_request_bytes: int = 25_000_000
     allow_inline_images: bool = False
 
+    # ------------------------------------------------------------------
+    # Admin store (bootstrap settings, never editable in the UI)
+    # ------------------------------------------------------------------
+    gateway_db_path: str | None = None
+    gateway_master_key_file: str | None = "/run/secrets/gateway_master_key"
+    gateway_master_key_previous_file: str | None = None
+
     @staticmethod
     def _read_secret_file(path: str | None) -> str | None:
         if not path:

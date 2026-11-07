@@ -1,4 +1,4 @@
-"""Resolve ``Settings`` (and, later, the store) into a frozen ``RuntimeConfig``.
+"""Resolve ``Settings`` and the store snapshot into a frozen ``RuntimeConfig``.
 
 The environment layer reuses the ``Settings`` properties for every value, so
 the inheritance rules (embeddings inherit the text key and base URL, the
@@ -7,18 +7,23 @@ invoice model inherits the chat model) live in one place.
 
 from __future__ import annotations
 
+import math
+import re
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlparse
 
 from pydantic import SecretStr
 
 from .config import Settings
+from .crypto import DecryptError, EncryptedValue, KeyUnavailable, connection_aad
 from .runtime_config import (
     ConnectionConfig,
     GlobalConfig,
     ResolveResult,
     RouteConfig,
     RuntimeConfig,
+    StoreConnection,
     StoreSnapshot,
     ValueSource,
 )
@@ -298,36 +303,343 @@ def _env_routes(
     return routes
 
 
+STORE_KINDS = ("deepseek", "openrouter", "openai", "openai_compatible", "datalab")
+CONNECTION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+GLOBAL_KEYS = _GLOBAL_KEYS
+
+# Environment connection each feature uses unless the store points it elsewhere.
+ENV_DEFAULT_CONNECTION: dict[str, str] = {
+    "chat": "env:text",
+    "chat.reasoning": "env:text",
+    "embeddings": "env:embeddings",
+    "transcription": "env:transcription",
+    "image": "env:image",
+    "ocr.engine": "env:datalab",
+    "ocr.extract.invoice": "env:text",
+}
+FOLLOWS_CHAT = ("chat.reasoning", "ocr.extract.invoice")
+ALWAYS_ON = ("chat", "ocr.extract.invoice")
+OCR_MODES = ("fast", "balanced", "accurate")
+
+
+def _is_num(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _positive(value: Any) -> bool:
+    return _is_num(value) and value > 0
+
+
+def _retries(value: Any) -> bool:
+    return _is_int(value) and 1 <= value <= 10
+
+
+# (feature, param) -> (validator, coercion)
+_PARAM_RULES: dict[tuple[str, str], tuple[Callable[[Any], bool], Callable[[Any], Any]]] = {
+    ("chat", "temperature"): (lambda v: _is_num(v) and 0 <= v <= 2, float),
+    ("chat", "max_tokens"): (lambda v: _is_int(v) and v >= 1, int),
+    ("chat", "retries"): (_retries, int),
+    ("embeddings", "dimensions"): (lambda v: _is_int(v) and v >= 1, int),
+    ("embeddings", "allow_truncate"): (lambda v: isinstance(v, bool), bool),
+    ("embeddings", "input_type"): (lambda v: v is None or isinstance(v, str), lambda v: v),
+    ("ocr.engine", "mode"): (lambda v: v in OCR_MODES, str),
+    ("ocr.engine", "timeout_seconds"): (_positive, float),
+    ("ocr.engine", "poll_interval_seconds"): (_positive, float),
+    ("ocr.extract.invoice", "max_tokens"): (lambda v: _is_int(v) and v >= 1, int),
+}
+
+_GLOBAL_RULES: dict[str, tuple[Callable[[Any], bool], Callable[[Any], Any]]] = {
+    "request_timeout_seconds": (_positive, float),
+    "connect_timeout_seconds": (_positive, float),
+    "callback_timeout_seconds": (_positive, float),
+    "ocr_webhook_timeout_seconds": (_positive, float),
+    "callback_retries": (_retries, int),
+    "ocr_webhook_enabled": (lambda v: isinstance(v, bool), bool),
+    "allow_inline_images": (lambda v: isinstance(v, bool), bool),
+    "odoo_webhook_base_url": (lambda v: v is None or _http_url(v), lambda v: v),
+    "odoo_webhook_path": (lambda v: isinstance(v, str) and v.startswith("/"), str),
+}
+
+
+def _http_url(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    parsed = urlparse(value)
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+
+def _store_value_source(source: ValueSource | None, via: str) -> ValueSource:
+    return ValueSource(source=source.source if source else "default", via=via)
+
+
+def _build_store_connection(
+    sc: StoreConnection,
+    env_conns: dict[str, ConnectionConfig],
+    env_sources: dict[str, ValueSource],
+    keyring: Any,
+    sources: dict[str, ValueSource],
+    errors: list[str],
+) -> ConnectionConfig:
+    cid = sc.id
+    if not CONNECTION_ID_RE.match(cid) or cid.startswith("env:"):
+        errors.append(f"Bağlantı kimliği geçersiz: {cid!r}.")
+    if sc.kind not in STORE_KINDS:
+        errors.append(f"{cid}: bağlantı türü geçersiz: {sc.kind!r}.")
+    if sc.base_url and not _http_url(sc.base_url):
+        errors.append(f"{cid}: temel URL http veya https ile başlamalıdır.")
+    fallback = None
+    if sc.env_fallback:
+        fallback = env_conns.get(sc.env_fallback)
+        if fallback is None:
+            errors.append(f"{cid}: ortam bağlantısı bulunamadı: {sc.env_fallback}.")
+
+    def fb_source(field: str) -> ValueSource:
+        assert fallback is not None
+        env_src = env_sources.get(f"connections.{fallback.id}.{field}")
+        return _store_value_source(env_src, fallback.id)
+
+    # base URL
+    if sc.base_url:
+        base_url, url_src = sc.base_url.rstrip("/"), ValueSource(source="store")
+    elif fallback is not None:
+        base_url, url_src = fallback.base_url, fb_source("base_url")
+    else:
+        base_url, url_src = BUILTIN_BASE_URLS.get(sc.kind), _DEFAULT
+
+    # key
+    key: str | None = None
+    key_unavailable = False
+    if sc.api_key_ct:
+        try:
+            if keyring is None:
+                raise KeyUnavailable("no keyring")
+            key = keyring.decrypt(
+                EncryptedValue(sc.api_key_ct, sc.api_key_nonce or b"", sc.api_key_kid or ""),
+                connection_aad(cid),
+            )
+        except (KeyUnavailable, DecryptError):
+            key_unavailable = True
+    if key:
+        key_src = ValueSource(source="store")
+    else:
+        key = None
+        if fallback is not None and fallback.api_key and fallback.api_key.get_secret_value():
+            key, key_src = fallback.api_key.get_secret_value(), fb_source("api_key")
+        else:
+            key_src = _DEFAULT
+
+    # OpenRouter headers
+    referer, referer_src = sc.openrouter_referer, ValueSource(source="store")
+    title, title_src = sc.openrouter_title, ValueSource(source="store")
+    if not referer:
+        referer, referer_src = (
+            (fallback.openrouter_referer, fb_source("openrouter_referer"))
+            if fallback is not None
+            else (None, _DEFAULT)
+        )
+    if not title:
+        title, title_src = (
+            (fallback.openrouter_title, fb_source("openrouter_title"))
+            if fallback is not None
+            else (None, _DEFAULT)
+        )
+    headers = sc.kind == "openrouter" and (
+        fallback is None
+        or fallback.send_openrouter_headers
+        or bool(sc.openrouter_referer or sc.openrouter_title)
+    )
+
+    prefix = f"connections.{cid}"
+    sources[f"{prefix}.kind"] = ValueSource(source="store")
+    sources[f"{prefix}.base_url"] = url_src
+    sources[f"{prefix}.api_key"] = key_src
+    sources[f"{prefix}.openrouter_referer"] = referer_src
+    sources[f"{prefix}.openrouter_title"] = title_src
+    return ConnectionConfig(
+        id=cid,
+        kind=sc.kind,
+        display_name=sc.display_name or cid,
+        base_url=base_url,
+        api_key=_secret(key),
+        key_file=None,
+        openrouter_referer=referer,
+        openrouter_title=title,
+        enabled=sc.enabled,
+        origin="store",
+        env_fallback=sc.env_fallback,
+        key_unavailable=key_unavailable,
+        send_openrouter_headers=headers,
+    )
+
+
+def _apply_store_routes(
+    settings: Settings,
+    snapshot: StoreSnapshot,
+    routes: dict[str, RouteConfig],
+    sources: dict[str, ValueSource],
+    errors: list[str],
+) -> None:
+    store_src = ValueSource(source="store")
+    own_connection: set[str] = set()
+    own_model: set[str] = set()
+    own_enabled: set[str] = set()
+    for feature, sr in snapshot.routes.items():
+        route = routes.get(feature)
+        if route is None:
+            errors.append(f"Bilinmeyen özellik: {feature!r}.")
+            continue
+        prefix = f"routes.{feature}"
+        update: dict[str, Any] = {}
+        if sr.connection_id:
+            update["connection_id"] = sr.connection_id
+            sources[f"{prefix}.connection"] = store_src
+            own_connection.add(feature)
+        if sr.model is not None:
+            if _no_model(feature):
+                errors.append(f"{feature}: bu özellik için model seçilemez.")
+            elif not isinstance(sr.model, str) or not sr.model.strip():
+                errors.append(f"{feature}: model boş olamaz.")
+            else:
+                update["model"] = sr.model
+                sources[f"{prefix}.model"] = store_src
+                own_model.add(feature)
+        if sr.enabled is not None:
+            if feature in ALWAYS_ON and not sr.enabled:
+                errors.append(f"{feature}: bu özellik kapatılamaz.")
+            else:
+                update["enabled"] = sr.enabled
+                sources[f"{prefix}.enabled"] = store_src
+                own_enabled.add(feature)
+        params = dict(route.params)
+        for name, value in sr.params.items():
+            rule = _PARAM_RULES.get((feature, name))
+            if rule is None:
+                errors.append(f"{feature}: bilinmeyen parametre: {name!r}.")
+            elif not rule[0](value):
+                errors.append(f"{feature}: {name} parametresi geçersiz.")
+            else:
+                params[name] = rule[1](value)
+                sources[f"{prefix}.params.{name}"] = store_src
+        update["params"] = params
+        routes[feature] = route.model_copy(update=update)
+
+    chat = routes["chat"]
+    for feature in FOLLOWS_CHAT:
+        route = routes[feature]
+        update = {}
+        if feature not in own_connection and "chat" in own_connection:
+            update["connection_id"] = chat.connection_id
+            sources[f"routes.{feature}.connection"] = ValueSource(
+                source="store", via="routes.chat.connection"
+            )
+        if (
+            feature == "ocr.extract.invoice"
+            and feature not in own_model
+            and not settings.invoice_extraction_model
+            and "chat" in own_model
+        ):
+            update["model"] = chat.model
+            sources["routes.ocr.extract.invoice.model"] = ValueSource(
+                source="store", via="routes.chat.model"
+            )
+        if feature == "chat.reasoning" and feature not in own_enabled and feature in own_model:
+            update["enabled"] = bool(route.model if "model" not in update else update["model"])
+            sources["routes.chat.reasoning.enabled"] = store_src
+        if update:
+            routes[feature] = route.model_copy(update=update)
+
+
+def _no_model(feature: str) -> bool:
+    return feature == "ocr.engine"
+
+
+def _check_routes(
+    routes: dict[str, RouteConfig],
+    connections: dict[str, ConnectionConfig],
+    conn_errors: dict[str, str],
+    errors: list[str],
+) -> None:
+    for feature, route in routes.items():
+        conn = connections.get(route.connection_id)
+        if conn is None:
+            errors.append(f"{feature}: bağlantı bulunamadı: {route.connection_id}.")
+            continue
+        if not conn.enabled:
+            errors.append(f"{feature}: bağlantı devre dışı: {conn.id}.")
+            continue
+        non_default = route.connection_id != ENV_DEFAULT_CONNECTION[feature]
+        if conn.origin == "store" or non_default:
+            if feature == "ocr.engine" and conn.kind != "datalab":
+                errors.append(f"{feature}: yalnızca Datalab bağlantısı seçilebilir.")
+            elif feature != "ocr.engine" and conn.kind == "datalab":
+                errors.append(f"{feature}: Datalab bağlantısı bu özellikte kullanılamaz.")
+        if not route.enabled:
+            continue
+        if conn.origin == "env":
+            message = conn_errors.get(conn.id)
+            if message:
+                errors.append(message)
+        elif not conn.base_url:
+            errors.append(f"{feature}: {conn.id} bağlantısı için Temel URL zorunludur.")
+
+
+def _resolve_globals(
+    settings: Settings,
+    snapshot: StoreSnapshot,
+    sources: dict[str, ValueSource],
+    errors: list[str],
+) -> GlobalConfig:
+    values: dict[str, Any] = {key: getattr(settings, key) for key in _GLOBAL_KEYS}
+    for key in _GLOBAL_KEYS:
+        sources[f"globals.{key}"] = _field_source(settings, key)
+    for key, value in snapshot.settings.items():
+        rule = _GLOBAL_RULES.get(key)
+        if rule is None:
+            errors.append(f"Bilinmeyen ayar: {key!r}.")
+        elif not rule[0](value):
+            errors.append(f"Ayar geçersiz: {key}.")
+        else:
+            values[key] = rule[1](value)
+            sources[f"globals.{key}"] = ValueSource(source="store")
+    return GlobalConfig(**values)
+
+
 def resolve(
     settings: Settings,
     snapshot: StoreSnapshot | None = None,
     keyring: Any = None,
 ) -> ResolveResult:
-    """Resolve the effective configuration.
-
-    Only the environment layer exists so far; a non-empty store snapshot is
-    not supported until the store layer is added.
-    """
-    if snapshot is not None and not snapshot.is_empty():
-        raise NotImplementedError("Store layer is not implemented yet.")
-
+    """Resolve store over env over file over default into a ``RuntimeConfig``."""
+    snapshot = snapshot if snapshot is not None else StoreSnapshot.empty()
     connections, sources, conn_errors = _build_env_layer(settings)
     routes = _env_routes(settings, sources)
-
+    env_conns = dict(connections)
+    env_sources = dict(sources)
     errors: list[str] = []
-    for route in routes.values():
-        message = conn_errors.get(route.connection_id)
-        if route.enabled and message and message not in errors:
-            errors.append(message)
+
+    for sc in snapshot.connections.values():
+        connections[sc.id] = _build_store_connection(
+            sc, env_conns, env_sources, keyring, sources, errors
+        )
+    _apply_store_routes(settings, snapshot, routes, sources, errors)
+    _check_routes(routes, connections, conn_errors, errors)
+    globals_ = _resolve_globals(settings, snapshot, sources, errors)
+
+    errors = list(dict.fromkeys(errors))
     if errors:
         return ResolveResult(config=None, errors=errors)
-
-    for key in _GLOBAL_KEYS:
-        sources[f"globals.{key}"] = _field_source(settings, key)
     config = RuntimeConfig(
         connections=connections,
         routes=routes,
-        globals=GlobalConfig(**{key: getattr(settings, key) for key in _GLOBAL_KEYS}),
+        globals=globals_,
         log_prompts=settings.log_prompts,
         sources=sources,
     )

@@ -1,7 +1,6 @@
 import asyncio
 
 import httpx
-import pytest
 
 from app.config import Settings
 from app.main import create_app
@@ -222,3 +221,239 @@ async def test_registry_close_closes_retiring_bundle():
     assert closed == []
     await registry.close()
     assert closed == [1]
+
+
+# ------------------------------------------------------------ apply and reload
+import sqlite3  # noqa: E402
+
+from app.changes import (  # noqa: E402
+    delete_connection,
+    set_connection_key,
+    upsert_connection,
+    upsert_route,
+)
+from app.crypto import Keyring  # noqa: E402
+from app.registry import ApplyResult  # noqa: E402
+from app.runtime_config import StoreRoute, StoreSnapshot  # noqa: E402
+from app.store import AuditContext, Store  # noqa: E402
+
+CTX = AuditContext(actor="admin", source_ip="127.0.0.1", action="save")
+
+
+def store_settings(store, master_key_file, **kw):
+    return make_settings(
+        gateway_db_path=store.path, gateway_master_key_file=master_key_file, **kw
+    )
+
+
+def conn_op(cid="c1", **kw):
+    args = dict(kind="deepseek", display_name="C", base_url=None, openrouter_referer=None,
+                openrouter_title=None, enabled=True)
+    args.update(kw)
+    return upsert_connection(cid, **args)
+
+
+def route_op(feature="chat", **kw):
+    args = dict(connection_id=None, model=None, enabled=None, params={})
+    args.update(kw)
+    return upsert_route(feature, **args)
+
+
+async def test_apply_swaps_bundle_and_audits(store, master_key_file):
+    registry = RuntimeRegistry(store_settings(store, master_key_file), store=store,
+                               check_interval=0.01)
+    await registry.start()
+    assert registry.keyring.available
+    old = registry.current
+    result = await registry.apply(
+        [
+            conn_op(),
+            set_connection_key("c1", "  stored-key-1\n", registry.keyring),
+            route_op(connection_id="c1", model="m-new"),
+        ],
+        CTX,
+    )
+    assert isinstance(result, ApplyResult)
+    assert result.ok and result.errors == [] and result.config_version == 1
+    assert registry.current is not old
+    cfg = registry.config
+    assert cfg.connection("chat").id == "c1"
+    assert cfg.connection("chat").api_key.get_secret_value() == "stored-key-1"
+    assert cfg.routes["chat"].model == "m-new"
+    audit = store.list_audit(1)
+    assert {(a.entity, a.entity_id, a.outcome, a.actor) for a in audit} >= {
+        ("connection", "c1", "ok", "admin"), ("route", "chat", "ok", "admin")}
+    assert "stored-key-1" not in repr(audit)
+    await registry.close()
+
+
+async def test_empty_diff_apply_does_not_write_or_swap(store, master_key_file):
+    registry = RuntimeRegistry(store_settings(store, master_key_file), store=store)
+    await registry.start()
+    current = registry.current
+    result = await registry.apply([], CTX)
+    assert result.ok and result.config_version == 0
+    assert registry.current is current and store.snapshot().config_version == 0
+    await registry.close()
+
+
+async def test_rejected_apply_keeps_bundle_and_audits_rejection(store, master_key_file):
+    registry = RuntimeRegistry(store_settings(store, master_key_file), store=store)
+    await registry.start()
+    current = registry.current
+    # resolver rejection
+    result = await registry.apply(
+        [route_op(params={"temperature": 9})], CTX)
+    assert not result.ok and result.config_version is None and result.errors
+    # operation rejection
+    result2 = await registry.apply([delete_connection("ghost")], CTX)
+    assert not result2.ok and result2.errors
+    assert registry.current is current
+    assert store.snapshot().is_empty() and store.snapshot().config_version == 0
+    audit = store.list_audit(1)
+    assert len(audit) == 2
+    assert all(a.outcome.startswith("rejected:") for a in audit)
+    assert all(a.actor == "admin" for a in audit)
+    await registry.close()
+
+
+async def test_store_write_failure_keeps_old_state(store, master_key_file, monkeypatch):
+    registry = RuntimeRegistry(store_settings(store, master_key_file), store=store)
+    await registry.start()
+    current = registry.current
+    before = store.snapshot()
+
+    def boom(self, *a, **k):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(Store, "persist", boom)
+    result = await registry.apply([conn_op(), route_op(connection_id="c1")], CTX)
+    assert result.ok is False and result.config_version is None
+    assert "database is locked" not in result.errors[0]
+    assert "veritaban" in result.errors[0].lower()
+    assert registry.current is current
+    assert store.snapshot() == before
+    await registry.close()
+
+
+async def test_stale_snapshot_is_reported(store, master_key_file, monkeypatch):
+    from app.store import StaleSnapshot
+
+    registry = RuntimeRegistry(store_settings(store, master_key_file), store=store)
+    await registry.start()
+
+    def stale(self, *a, **k):
+        raise StaleSnapshot("x")
+
+    monkeypatch.setattr(Store, "persist", stale)
+    result = await registry.apply([conn_op()], CTX)
+    assert not result.ok and result.errors
+    await registry.close()
+
+
+async def test_preview_does_not_write_or_swap(store, master_key_file):
+    registry = RuntimeRegistry(store_settings(store, master_key_file), store=store)
+    await registry.start()
+    current = registry.current
+    ok = await registry.preview([conn_op(), route_op(connection_id="c1", model="p")])
+    assert ok.errors == [] and ok.config.routes["chat"].model == "p"
+    bad = await registry.preview([delete_connection("ghost")])
+    assert bad.config is None and bad.errors
+    bad2 = await registry.preview([route_op(params={"temperature": 9})])
+    assert bad2.config is None
+    assert registry.current is current and store.snapshot().is_empty()
+    assert store.count_audit() == 0
+    await registry.close()
+
+
+async def test_set_key_refused_through_apply_without_master_key(store, tmp_path):
+    bad_key = tmp_path / "bad.key"
+    bad_key.write_text("short")
+    registry = RuntimeRegistry(
+        make_settings(gateway_db_path=store.path, gateway_master_key_file=str(bad_key)),
+        store=store,
+    )
+    await registry.start()
+    result = await registry.apply(
+        [conn_op(), set_connection_key("c1", "abc", registry.keyring)], CTX)
+    assert not result.ok and "Ana anahtar" in result.errors[0]
+    await registry.close()
+
+
+async def test_startup_with_invalid_store_falls_back_to_env(store, master_key_file):
+    bad = StoreSnapshot(
+        routes={"chat": StoreRoute("chat", None, None, None, {"temperature": 9},
+                                   "2026-11-07T10:00:00Z")},
+    )
+    store.persist(store.snapshot(), bad, CTX)
+    registry = RuntimeRegistry(store_settings(store, master_key_file), store=store)
+    await registry.start()
+    assert registry.startup_warning
+    assert registry.config.chat_params().temperature == 0.2
+    await registry.close()
+
+
+async def test_startup_with_malformed_master_key(store, tmp_path):
+    key = tmp_path / "bad.key"
+    key.write_text("!!!not base64!!!")
+    registry = RuntimeRegistry(
+        make_settings(gateway_db_path=store.path, gateway_master_key_file=str(key)),
+        store=store,
+    )
+    await registry.start()
+    assert registry.keyring.available is False
+    assert registry.startup_warning is None
+    await registry.close()
+
+
+async def test_startup_without_store_has_unavailable_keyring():
+    registry = RuntimeRegistry(make_settings())
+    await registry.start()
+    assert registry.store is None and registry.keyring.available is False
+    await registry.close()
+
+
+async def test_reload_env_picks_up_rewritten_secret_file(tmp_path, store, master_key_file):
+    secret = tmp_path / "text.key"
+    secret.write_text("key-one\n")
+    settings = Settings(
+        api_key=None, api_key_file=str(secret), datalab_api_key="d", datalab_api_key_file=None,
+        odoo_webhook_base_url="http://odoo.test",
+        gateway_db_path=store.path, gateway_master_key_file=master_key_file,
+    )
+    registry = RuntimeRegistry(settings, store=store, check_interval=0.01)
+    await registry.start()
+    assert registry.config.connection("chat").api_key.get_secret_value() == "key-one"
+    old_keyring = registry.keyring
+    old = registry.current
+    secret.write_text("key-two\n")
+    result = await registry.reload_env(CTX)
+    assert result.ok
+    assert registry.current is not old
+    assert registry.config.connection("chat").api_key.get_secret_value() == "key-two"
+    assert registry.keyring is not old_keyring and registry.keyring.available
+    audit = store.list_audit(1)
+    assert audit[0].action == "reload_env" and audit[0].outcome == "ok"
+    await registry.close()
+
+
+async def test_reload_env_closes_replaced_keyring(tmp_path, store, master_key_file, monkeypatch):
+    closed = []
+    real = Keyring.close
+    monkeypatch.setattr(Keyring, "close", lambda self: (closed.append(self), real(self))[1])
+    registry = RuntimeRegistry(store_settings(store, master_key_file), store=store)
+    await registry.start()
+    first = registry.keyring
+    await registry.reload_env(CTX)
+    assert closed == [first]
+    await registry.close()
+
+
+def test_keyring_close_unregisters_scrub(master_key_file):
+    from app.scrub import scrub
+
+    ring = Keyring.load(master_key_file, None)
+    text = open(master_key_file).read().strip()
+    assert text not in scrub(f"x {text}")
+    ring.close()
+    assert text in scrub(f"x {text}")
