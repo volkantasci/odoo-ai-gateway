@@ -9,7 +9,12 @@ import pytest
 from app.crypto import Keyring, connection_aad, generate_master_key, write_secret_file
 from app.runtime_config import StoreConnection, StoreRoute, StoreSnapshot
 from app.store import (
-    SCHEMA_VERSION, AuditContext, AuditEntry, SessionRow, StaleSnapshot, Store,
+    SCHEMA_VERSION,
+    AuditContext,
+    AuditEntry,
+    SessionRow,
+    StaleSnapshot,
+    Store,
 )
 
 NOW = "2026-11-07T10:00:00Z"
@@ -174,7 +179,8 @@ def test_append_audit_strips_key_values(store):
     e = AuditEntry(at=NOW, actor="admin", source_ip=None, action="x", entity="connection",
                    entity_id="c1", outcome="ok",
                    changes=[{"field": "api_key", "change": "set", "via": "takeover",
-                             "old": "SENTINEL-KEY-DO-NOT-RENDER", "new": "SENTINEL-KEY-DO-NOT-RENDER"}])
+                             "old": "SENTINEL-KEY-DO-NOT-RENDER",
+                              "new": "SENTINEL-KEY-DO-NOT-RENDER"}])
     store.append_audit(e)
     got = store.list_audit(1)[0]
     assert got.changes == [{"field": "api_key", "change": "set", "via": "takeover"}]

@@ -8,8 +8,8 @@ from app import scrub
 from app.crypto import (
     DecryptError,
     EncryptedValue,
-    KeyUnavailable,
     Keyring,
+    KeyUnavailable,
     connection_aad,
     generate_master_key,
     key_id,
