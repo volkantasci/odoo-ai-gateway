@@ -9,10 +9,11 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Any, Iterator
+from datetime import UTC, datetime
+from typing import Any
 
 from app.changes import diff
 from app.crypto import EncryptedValue, Keyring, connection_aad
@@ -86,7 +87,7 @@ class SessionRow:
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _clean_changes(changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -191,7 +192,8 @@ class Store:
 
     @staticmethod
     def _bump(db: sqlite3.Connection) -> int:
-        version = int(db.execute("SELECT value FROM meta WHERE key='config_version'").fetchone()[0]) + 1
+        row = db.execute("SELECT value FROM meta WHERE key='config_version'").fetchone()
+        version = int(row[0]) + 1
         db.execute("UPDATE meta SET value=? WHERE key='config_version'", (str(version),))
         return version
 
@@ -278,7 +280,8 @@ class Store:
                 plain = keyring.decrypt(EncryptedValue(ct, nonce, kid), aad)
                 new = keyring.encrypt(plain, aad)
                 db.execute(
-                    "UPDATE connections SET api_key_ct=?, api_key_nonce=?, api_key_kid=? WHERE id=?",
+                    "UPDATE connections SET api_key_ct=?, api_key_nonce=?, api_key_kid=? "
+                    "WHERE id=?",
                     (new.ciphertext, new.nonce, new.kid, cid),
                 )
                 count += 1
