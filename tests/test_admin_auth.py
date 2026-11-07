@@ -257,3 +257,32 @@ def test_login_destroys_presented_session(logged_in, store):
     assert r.status_code == 303 and logged_in.cookies["gw_admin"] != old
     db = sqlite3.connect(store.path)
     assert db.execute("SELECT count(*) FROM admin_sessions").fetchone()[0] == 1
+
+
+def test_unreadable_hash_file_warns_once_per_minute_with_path_only(tmp_path, caplog, monkeypatch):
+    from app.admin import auth
+
+    monkeypatch.setattr(auth, "_last_hash_warning", None)
+    broken = tmp_path / "broken.hash"
+    broken.write_text("SENTINEL-NOT-A-HASH")
+    missing = str(tmp_path / "missing.hash")
+    with caplog.at_level("WARNING"):
+        assert auth.verify_password(str(broken), "x") is False
+        assert auth.verify_password(missing, "x") is False
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert str(broken) in warnings[0].getMessage()
+    assert "SENTINEL-NOT-A-HASH" not in caplog.text
+    monkeypatch.setattr(auth, "_last_hash_warning", auth.time.monotonic() - 61)
+    with caplog.at_level("WARNING"):
+        auth.verify_password(missing, "x")
+    assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 2
+
+
+def test_wrong_password_does_not_warn(password_hash_file, caplog, monkeypatch):
+    from app.admin import auth
+
+    monkeypatch.setattr(auth, "_last_hash_warning", None)
+    with caplog.at_level("WARNING"):
+        assert auth.verify_password(password_hash_file[0], "nope") is False
+    assert not caplog.records

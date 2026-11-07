@@ -115,3 +115,92 @@ async def test_serve_runs_and_stops_on_sigterm(monkeypatch):
     os.kill(os.getpid(), signal.SIGTERM)
     await asyncio.wait_for(task, 10)
     assert "filter" in calls
+
+
+async def test_admin_bind_failure_is_not_fatal(
+    tmp_path, master_key_file, password_hash_file, caplog
+):
+    import asyncio
+    import os
+    import socket
+
+    from app import serve as serve_mod
+
+    blocker = socket.socket()
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen()
+    try:
+        settings = admin_settings(
+            tmp_path, master_key_file, password_hash_file,
+            public_host="127.0.0.1", public_port=0, admin_host="127.0.0.1",
+            admin_port=blocker.getsockname()[1], log_level="WARNING",
+        )
+        with caplog.at_level("ERROR", logger="odoo_ai_gateway"):
+            task = asyncio.create_task(serve_mod.serve(settings))
+            await asyncio.sleep(1.5)
+            assert not task.done()  # the public server survived the admin bind failure
+            os.kill(os.getpid(), signal.SIGTERM)
+            await asyncio.wait_for(task, 10)
+        failures = [r for r in caplog.records if "admin server failed" in r.getMessage()]
+        assert len(failures) == 1
+    finally:
+        blocker.close()
+
+
+async def test_store_open_failure_logs_one_line_with_cause(
+    tmp_path, master_key_file, password_hash_file, caplog, monkeypatch
+):
+    import asyncio
+    import os
+
+    from app import serve as serve_mod
+
+    def boom(self):
+        raise OSError(13, "denied")
+
+    monkeypatch.setattr("app.serve.Store.init", boom)
+    settings = admin_settings(
+        tmp_path, master_key_file, password_hash_file,
+        public_host="127.0.0.1", public_port=0, log_level="WARNING",
+    )
+    with caplog.at_level("ERROR", logger="odoo_ai_gateway"):
+        task = asyncio.create_task(serve_mod.serve(settings))
+        await asyncio.sleep(1.0)
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(task, 10)
+    lines = [r.getMessage() for r in caplog.records if r.name == "odoo_ai_gateway"]
+    assert len(lines) == 1, lines
+    assert "PermissionError" in lines[0] and "errno=13" in lines[0]
+    assert settings.gateway_db_path in lines[0]
+
+
+async def test_store_init_runtime_error_is_not_fatal(tmp_path, monkeypatch):
+    import asyncio
+    import os
+
+    from app import serve as serve_mod
+
+    def boom(self):
+        raise RuntimeError("database schema 9 is newer than 1")
+
+    monkeypatch.setattr("app.serve.Store.init", boom)
+    settings = make_settings(
+        public_host="127.0.0.1", public_port=0, log_level="WARNING",
+        gateway_db_path=str(tmp_path / "g.db"),
+    )
+    task = asyncio.create_task(serve_mod.serve(settings))
+    await asyncio.sleep(1.0)
+    assert not task.done()
+    os.kill(os.getpid(), signal.SIGTERM)
+    await asyncio.wait_for(task, 10)
+
+
+def test_legacy_entrypoint_warns_when_db_path_set(tmp_path, caplog):
+    settings = make_settings(gateway_db_path=str(tmp_path / "g.db"))
+    with caplog.at_level("WARNING"), TestClient(create_app(settings)):
+        pass
+    assert any("GATEWAY_DB_PATH is ignored" in r.getMessage() for r in caplog.records)
+    caplog.clear()
+    with caplog.at_level("WARNING"), TestClient(create_app(make_settings())):
+        pass
+    assert not any("GATEWAY_DB_PATH" in r.getMessage() for r in caplog.records)

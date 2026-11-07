@@ -39,7 +39,11 @@ def admin_preconditions(settings: Settings) -> str | None:
 
 
 def build_servers(
-    settings: Settings, registry: RuntimeRegistry, store: Store | None
+    settings: Settings,
+    registry: RuntimeRegistry,
+    store: Store | None,
+    *,
+    store_failure_logged: bool = False,
 ) -> list[uvicorn.Server]:
     servers: list[uvicorn.Server] = [
         _Server(
@@ -58,7 +62,8 @@ def build_servers(
         if reason is None and store is None:
             reason = "Yönetim paneli başlatılamadı: yapılandırma deposu açılamadı."
         if reason is not None:
-            _logger.error(reason)
+            if not (store_failure_logged and store is None and reason.endswith("açılamadı.")):
+                _logger.error(reason)
         else:
             admin = create_admin_app(settings, registry=registry, store=store)
             servers.append(
@@ -75,22 +80,46 @@ def build_servers(
     return servers
 
 
+async def _serve_admin(server: uvicorn.Server, settings: Settings) -> None:
+    """Run the admin server; a startup failure (e.g. port in use) must not stop port 8000."""
+    try:
+        await server.serve()
+    except (SystemExit, Exception) as exc:  # noqa: BLE001 - uvicorn exits via sys.exit(1)
+        _logger.error(
+            "admin server failed (%s:%s): %s; the public server keeps running",
+            settings.admin_host,
+            settings.admin_port,
+            type(exc).__name__,
+        )
+
+
 async def serve(settings: Settings | None = None) -> None:
     settings = settings or get_settings()
     install_log_filter()
     store: Store | None = None
+    store_failure_logged = False
     if settings.gateway_db_path:
         try:
             candidate = Store(settings.gateway_db_path)
             candidate.init()
             store = candidate
-        except (sqlite3.Error, OSError):
-            _logger.error("configuration store could not be opened; running without it")
+        except (sqlite3.Error, OSError, RuntimeError) as exc:
+            store_failure_logged = True
+            _logger.error(
+                "configuration store could not be opened (path=%s, cause=%s, errno=%s); "
+                "running without it%s",
+                settings.gateway_db_path,
+                type(exc).__name__,
+                getattr(exc, "errno", None) or getattr(exc, "sqlite_errorcode", None),
+                "; the admin panel will not start" if settings.admin_enabled else "",
+            )
     registry = RuntimeRegistry(settings, store=store)
     await registry.start()
     servers: list[uvicorn.Server] = []
     try:
-        servers = build_servers(settings, registry, store)
+        servers = build_servers(
+            settings, registry, store, store_failure_logged=store_failure_logged
+        )
         loop = asyncio.get_running_loop()
 
         def stop() -> None:
@@ -99,7 +128,9 @@ async def serve(settings: Settings | None = None) -> None:
 
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, stop)
-        await asyncio.gather(*(s.serve() for s in servers))
+        await asyncio.gather(
+            servers[0].serve(), *(_serve_admin(s, settings) for s in servers[1:])
+        )
     finally:
         await registry.close()
 

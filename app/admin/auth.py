@@ -33,6 +33,20 @@ _TS = "%Y-%m-%dT%H:%M:%SZ"
 _hasher = PasswordHasher()
 
 
+_HASH_WARN_INTERVAL = 60.0
+_last_hash_warning: float | None = None
+
+
+def _warn_hash_file(hash_file: str) -> None:
+    """One WARNING per minute naming only the path, never the file content."""
+    global _last_hash_warning
+    now = time.monotonic()
+    if _last_hash_warning is not None and now - _last_hash_warning < _HASH_WARN_INTERVAL:
+        return
+    _last_hash_warning = now
+    _logger.warning("admin password hash file unreadable or invalid: %s", hash_file)
+
+
 def verify_password(hash_file: str | None, password: str) -> bool:
     """Check the password against the argon2 hash file, which is re-read on every call."""
     if not hash_file:
@@ -41,7 +55,10 @@ def verify_password(hash_file: str | None, password: str) -> bool:
         with open(hash_file, encoding="utf-8") as fh:
             stored = fh.read().strip()
         return _hasher.verify(stored, password)
-    except (OSError, VerifyMismatchError, VerificationError, InvalidHashError):
+    except (OSError, UnicodeDecodeError, InvalidHashError):
+        _warn_hash_file(hash_file)
+        return False
+    except (VerifyMismatchError, VerificationError):
         return False
     except Exception:  # noqa: BLE001 - any other verifier failure must deny access
         return False

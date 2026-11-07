@@ -46,6 +46,11 @@ def create_app(
         own = registry is None
         reg = registry if registry is not None else RuntimeRegistry(runtime_settings)
         if own:
+            if runtime_settings.gateway_db_path:
+                _logger.warning(
+                    "GATEWAY_DB_PATH is ignored by `uvicorn app.main:app`; "
+                    "start the gateway with `python -m app.serve` to use the configuration store"
+                )
             await reg.start()
 
         def on_swap(service: GatewayService) -> None:
