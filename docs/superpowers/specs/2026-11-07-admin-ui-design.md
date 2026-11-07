@@ -31,6 +31,7 @@ behaves exactly as it does at `032dcb0`.
 | Q7 | Master key | A separate 32-byte secret file, mounted like the existing secrets. | §6.3 |
 | Q8 | Change history | Old and new values for non-secret fields (model names, base URLs, timeouts, params). Keys only as set, replaced or removed, never their values. | §8 |
 | — | UI language | Turkish. | §7.5 |
+| Q9 | Deviations found in G3, approved 2026-11-07 | `Referrer-Policy` is `same-origin`, not `no-referrer`. Connection tests, the Datalab success statuses, the login throttle response, and the start-up and validation behaviour were brought in line with the implementation. | §7.3, §7.7, §4.1, §4.5, §4.8, §7.1, §13 |
 
 ## 3. Current state (at `032dcb0`)
 
@@ -109,7 +110,7 @@ A connection is a named provider endpoint.
 
 | Field | Meaning |
 |---|---|
-| `id` | Slug, `[a-z0-9][a-z0-9-]{0,39}`. Store ids never start with `env:`. |
+| `id` | Slug, `[a-z0-9][a-z0-9-]{0,39}`. Store ids never start with `env:`, and `new` is reserved because `/connections/new` opens the create form. |
 | `kind` | `deepseek`, `openrouter`, `openai`, `openai_compatible` or `datalab`. |
 | `display_name` | Free text for the UI. |
 | `base_url` | Optional. Without it, the kind's built-in URL applies (§4.6). |
@@ -240,7 +241,11 @@ model inherited from `chat`, also names that place. The UI shows the source as a
 - a param outside its type or range: positive timeouts, `max_tokens >= 1`, `retries` and
   `callback_retries` between 1 and 10, `dimensions >= 1`, `temperature` between 0 and 2,
   `mode` one of `fast`, `balanced`, `accurate`;
-- a base URL that is not `http` or `https`.
+- a base URL that is not `http` or `https`, has no host, or has a port that is not a number in
+  range (for example `http://host:80a`);
+- on an `openrouter` connection, a Referer or Title that contains anything other than printable
+  ASCII, or a Referer that is not an `http` or `https` URL (a non-ASCII header value would make
+  every request on that connection fail).
 
 A missing key is not an error; requests fail as they do today, with "API anahtarı yapılandırılmadı".
 
@@ -269,6 +274,9 @@ none.
 - With `GATEWAY_DB_PATH` unset, the store is not used and the gateway is environment-only. This is
   today's behaviour, and it holds whether or not the admin server is enabled; the admin server
   needs the store, so it refuses to start without one (§7.1).
+- If `GATEWAY_DB_PATH` is set but the store cannot be opened, `app.serve` logs one error line with
+  the exception class and errno, runs environment-only, and does not start the admin server.
+- `uvicorn app.main:app` ignores `GATEWAY_DB_PATH` and logs a warning saying so.
 - With a store, the gateway resolves environment plus store. If that fails validation, the
   gateway logs one error line, starts on the environment-only configuration and the overview page
   shows a banner. If the environment-only configuration also fails, start-up fails as it does
@@ -413,6 +421,8 @@ admin_sessions(token_hash BLOB PRIMARY KEY, csrf_token TEXT NOT NULL,
   server uses `proxy_headers=False`, so the throttle sees the real peer address.
 - If `ADMIN_ENABLED=true` but the store path, the store or the password hash file is missing, the
   admin server does not start, one error line is logged, and the Odoo-facing server runs alone.
+  The same holds if the admin server fails to bind its port: the failure is logged and port 8000
+  keeps running.
 - `ADMIN_ENABLED=false` (the default) makes `app.serve` behave like today's single server.
   `uvicorn app.main:app` keeps working.
 - The two apps are separate FastAPI instances. No admin route exists on the Odoo-facing port, and
@@ -441,10 +451,15 @@ admin_sessions(token_hash BLOB PRIMARY KEY, csrf_token TEXT NOT NULL,
 
 - **Credential:** the argon2id hash (`argon2-cffi`) read from `GATEWAY_ADMIN_PASSWORD_HASH_FILE`.
   The username is fixed: `admin`. The hash file is re-read on each login attempt, so replacing it
-  needs no restart.
+  needs no restart. An unreadable or invalid file makes the login fail and logs a rate-limited
+  warning.
 - **Throttle:** after 5 failures within 15 minutes from one source address, further attempts from
   that address are refused for 1 minute, doubling with each further failure up to 15 minutes. A
-  success resets the counter. State is in memory.
+  success resets the counter. State is in memory. A refused attempt gets the login page with status
+  429 and a `Retry-After` header (seconds). Every client behind the published port reaches the
+  container from the same source address, so failed logins from anyone block the real
+  administrator too, for up to 15 minutes. The admin port therefore stays on loopback behind an
+  SSH tunnel and is never put behind a shared proxy.
 - **Session:**
   - a 256-bit random token in cookie `gw_admin`, `HttpOnly`, `SameSite=Strict`, `Path=/`, and
     `Secure` when `ADMIN_COOKIE_SECURE=true`;
@@ -460,7 +475,10 @@ admin_sessions(token_hash BLOB PRIMARY KEY, csrf_token TEXT NOT NULL,
   a short-lived cookie.
 - **Response headers on every admin response:**
   `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; form-action 'self'`,
-  `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`.
+  `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, `Cache-Control: no-store`.
+  The owner approved `same-origin` on 2026-11-07 in place of `no-referrer`: under `no-referrer`,
+  Chromium sends `Origin: null` for plain form POSTs, so the Origin check (§7.2) would block login
+  and logout, while `same-origin` still sends no Referer to other origins.
 
 ### 7.4 Front end
 
@@ -520,13 +538,18 @@ HTTP status, the latency and a scrubbed message of at most 200 characters, never
 
 | Target | Request | Success |
 |---|---|---|
-| chat route or chat-capable connection | `POST chat/completions` with one user message and `max_tokens: 1` | 2xx |
+| chat route (`chat`, `chat.reasoning`, `ocr.extract.invoice`) | `POST chat/completions` with one user message and `max_tokens: 1` | 2xx |
 | `embeddings` route | `POST embeddings` with one short input | 2xx and the vector length equals the effective `dimensions` |
 | `transcription`, `image` routes | `GET models` | 2xx |
-| `datalab` connection or `ocr.engine` | `GET api/v1/convert/00000000000000000000000000000000` with `X-Api-Key` | any status below 500 except 401 and 403 |
+| OpenAI-compatible connection tested on its own (kinds `deepseek`, `openrouter`, `openai`, `openai_compatible`) | `GET models` | 2xx |
+| `datalab` connection or `ocr.engine` | `GET api/v1/convert/00000000000000000000000000000000` with `X-Api-Key` | 2xx, 400 or 404; 401 and 403 are failures, and so is every other status |
 
-A test of a connection without a route uses the chat request for chat-capable kinds and the Datalab
-request for `datalab`. Each test is recorded in the audit log with its result only. The last result
+A test started from a connection (not from a feature route) uses `GET models` for every kind except
+`datalab`, which uses the Datalab request; it sends no chat request. The Datalab check has never been
+confirmed against the real service: that 400 or 404 answers a valid key and 401 or 403 a wrong one is an
+assumption (§13, item 7). The test without a Datalab key fails without sending a request. The
+message is a fixed Turkish phrase chosen from the status. The request timeout is the global timeout,
+capped at 20 seconds. Each test is recorded in the audit log with its result only. The last result
 per connection is kept in memory for the overview.
 
 ## 8. Change history
@@ -630,8 +653,9 @@ These fill gaps the draft and the decisions left open. The owner can overturn an
 5. **Timeouts are global settings,** not chat params, because every client uses them today.
 6. **`max_request_bytes`** is not shown in the UI, because nothing reads it.
 7. **Datalab test endpoint:** Datalab answers 401 or 403 to a bad key on
-   `GET api/v1/convert/<id>`. G3 cannot verify this without a provider call; the owner can check it
-   during deployment.
+   `GET api/v1/convert/<id>`, and 400 or 404 for a valid key with an unknown id (the test counts 2xx,
+   400 and 404 as success). G3 cannot verify this without a provider call; the owner checks it on
+   the first Datalab test after deployment: a valid key must report success and a wrong key failure.
 8. **Admin bind default** is `127.0.0.1` outside the container; the container sets `0.0.0.0` in
    `gateway.env`.
 9. **Throttle back-off** starts at 1 minute and caps at 15 minutes.
