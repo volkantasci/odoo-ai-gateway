@@ -7,7 +7,6 @@ from typing import Any
 
 import httpx
 
-from .config import Settings
 from .protocol import ProviderError
 
 _logger = logging.getLogger(__name__)
@@ -16,16 +15,24 @@ _logger = logging.getLogger(__name__)
 class DatalabClient:
     """Small async client for Datalab's Chandra OCR conversion API."""
 
-    def __init__(self, settings: Settings) -> None:
-        self.settings = settings
-        self.api_key = settings.datalab_key
-        self.base_url = settings.datalab_base_url.rstrip("/")
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key: str | None,
+        mode: str,
+        timeout: float,
+        poll_interval: float,
+        connect_timeout: float,
+    ) -> None:
+        self.api_key = api_key
+        self.base_url = base_url.rstrip("/")
+        self.mode = mode
+        self.timeout = timeout
+        self.poll_interval = poll_interval
         self._client = httpx.AsyncClient(
             base_url=self.base_url + "/",
-            timeout=httpx.Timeout(
-                settings.datalab_timeout_seconds,
-                connect=settings.connect_timeout_seconds,
-            ),
+            timeout=httpx.Timeout(timeout, connect=connect_timeout),
             headers={
                 "User-Agent": "odoo-ai-gateway/0.1",
                 "Accept": "application/json",
@@ -53,7 +60,7 @@ class DatalabClient:
         headers = self._headers()
         data = {
             "output_format": "markdown",
-            "mode": mode or self.settings.datalab_ocr_mode,
+            "mode": mode or self.mode,
         }
         try:
             response = await self._client.post(
@@ -82,7 +89,7 @@ class DatalabClient:
         if not check_url:
             raise ProviderError("Datalab OCR yanıtında request_check_url yok.")
 
-        deadline = asyncio.get_running_loop().time() + self.settings.datalab_timeout_seconds
+        deadline = asyncio.get_running_loop().time() + self.timeout
         while True:
             if asyncio.get_running_loop().time() >= deadline:
                 raise ProviderError("Datalab OCR zaman aşımına uğradı.")
@@ -117,4 +124,4 @@ class DatalabClient:
                     "metadata": result.get("metadata") or {},
                     "request_id": initial.get("request_id"),
                 }
-            await asyncio.sleep(self.settings.datalab_poll_interval_seconds)
+            await asyncio.sleep(self.poll_interval)

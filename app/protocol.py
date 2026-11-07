@@ -6,6 +6,8 @@ import json
 from typing import Any
 
 from .config import Settings
+from .resolve import as_runtime_config
+from .runtime_config import RuntimeConfig
 
 
 class GatewayError(Exception):
@@ -265,9 +267,10 @@ def odoo_tools_to_openai(tools: list[dict[str, Any]] | None) -> list[dict[str, A
 
 def build_completion_request(
     params: dict[str, Any],
-    settings: Settings,
+    config: RuntimeConfig | Settings,
 ) -> tuple[dict[str, Any], float]:
     """Build a DeepSeek/OpenAI-compatible chat completion request."""
+    config = as_runtime_config(config)
     if params.get("image_generation"):
         raise UnsupportedFeature(
             "Seçili metin modeli görsel üretemiyor. "
@@ -295,20 +298,29 @@ def build_completion_request(
     messages.extend(
         odoo_messages_to_openai(
             params.get("messages") or [],
-            allow_inline_images=settings.allow_inline_images,
+            allow_inline_images=config.globals.allow_inline_images,
         )
     )
 
-    model = settings.text_model
-    if params.get("boost_reasoning") and settings.text_reasoning_model and not tools:
-        model = settings.text_reasoning_model
+    model = config.routes["chat"].model
+    reasoning = config.routes.get("chat.reasoning")
+    if (
+        params.get("boost_reasoning")
+        and reasoning is not None
+        and reasoning.enabled
+        and reasoning.model
+        and not tools
+    ):
+        model = reasoning.model
+    chat_params = config.chat_params()
+    request_timeout = config.globals.request_timeout_seconds
 
     payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
         "stream": False,
-        "temperature": settings.temperature,
-        "max_tokens": settings.max_tokens,
+        "temperature": chat_params.temperature,
+        "max_tokens": chat_params.max_tokens,
     }
     if tools:
         payload["tools"] = tools
@@ -318,12 +330,12 @@ def build_completion_request(
         # supports json_schema; the schema is also included in the system prompt.
         payload["response_format"] = {"type": "json_object"}
 
-    timeout = params.get("timeout") or settings.request_timeout_seconds
+    timeout = params.get("timeout") or request_timeout
     try:
         timeout = float(timeout)
     except (TypeError, ValueError):
-        timeout = settings.request_timeout_seconds
-    timeout = max(1.0, min(timeout, settings.request_timeout_seconds))
+        timeout = request_timeout
+    timeout = max(1.0, min(timeout, request_timeout))
     return payload, timeout
 
 
@@ -409,11 +421,12 @@ def callback_signature(
     ).hexdigest()
 
 
-def callback_url(params: dict[str, Any], settings: Settings) -> str | None:
-    if settings.odoo_webhook_base_url:
+def callback_url(params: dict[str, Any], config: RuntimeConfig | Settings) -> str | None:
+    globals_ = as_runtime_config(config).globals
+    if globals_.odoo_webhook_base_url:
         return (
-            settings.odoo_webhook_base_url.rstrip("/")
+            globals_.odoo_webhook_base_url.rstrip("/")
             + "/"
-            + settings.odoo_webhook_path.lstrip("/")
+            + globals_.odoo_webhook_path.lstrip("/")
         )
     return params.get("webhook_url")

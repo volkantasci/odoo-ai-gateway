@@ -8,7 +8,6 @@ from typing import Any
 
 import httpx
 
-from .config import Settings
 from .protocol import ProviderError
 
 _logger = logging.getLogger(__name__)
@@ -16,20 +15,38 @@ _logger = logging.getLogger(__name__)
 _RETRYABLE_STATUS = {408, 409, 429, 500, 502, 503, 504}
 
 
+def openrouter_headers(referer: str | None, title: str | None) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    if referer:
+        headers["HTTP-Referer"] = referer
+    if title:
+        headers["X-OpenRouter-Title"] = title
+    return headers
+
+
 class ChatClient:
     """Async OpenAI-compatible chat client (DeepSeek, OpenRouter, etc.)."""
 
-    def __init__(self, settings: Settings) -> None:
-        self.settings = settings
-        self.provider = settings.provider_name
-        self.api_key = settings.chat_api_key
-        self.base_url = settings.chat_base_url
+    def __init__(
+        self,
+        *,
+        provider: str,
+        base_url: str,
+        api_key: str | None,
+        extra_headers: dict[str, str],
+        timeout: float,
+        connect_timeout: float,
+        max_retries: int,
+    ) -> None:
+        self.provider = provider
+        self.api_key = api_key
+        self.base_url = base_url.rstrip("/")
+        self.extra_headers = dict(extra_headers)
+        self.connect_timeout = connect_timeout
+        self.max_retries = max_retries
         self._client = httpx.AsyncClient(
             base_url=self.base_url + "/",
-            timeout=httpx.Timeout(
-                settings.request_timeout_seconds,
-                connect=settings.connect_timeout_seconds,
-            ),
+            timeout=httpx.Timeout(timeout, connect=connect_timeout),
         )
 
     async def close(self) -> None:
@@ -40,17 +57,12 @@ class ChatClient:
             raise ProviderError(
                 "AI_API_KEY veya AI_API_KEY_FILE tanımlı değil."
             )
-        headers = {
+        return {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
             "Accept": "application/json",
+            **self.extra_headers,
         }
-        if self.provider == "openrouter":
-            if self.settings.openrouter_referer:
-                headers["HTTP-Referer"] = self.settings.openrouter_referer
-            if self.settings.openrouter_title:
-                headers["X-OpenRouter-Title"] = self.settings.openrouter_title
-        return headers
 
     async def chat_completion(
         self,
@@ -60,18 +72,18 @@ class ChatClient:
     ) -> dict[str, Any]:
         headers = self._headers()
         last_error: Exception | None = None
-        for attempt in range(self.settings.max_provider_retries):
+        for attempt in range(self.max_retries):
             try:
                 response = await self._client.post(
                     "chat/completions",
                     json=payload,
                     headers=headers,
                     timeout=httpx.Timeout(
-                        timeout, connect=self.settings.connect_timeout_seconds
+                        timeout, connect=self.connect_timeout
                     ),
                 )
                 retryable = response.status_code in _RETRYABLE_STATUS
-                if retryable and attempt + 1 < self.settings.max_provider_retries:
+                if retryable and attempt + 1 < self.max_retries:
                     _logger.warning(
                         "%s geçici hata döndürdü: status=%s attempt=%s",
                         self.provider,
@@ -102,7 +114,7 @@ class ChatClient:
                     type(exc).__name__,
                     attempt + 1,
                 )
-                if attempt + 1 >= self.settings.max_provider_retries:
+                if attempt + 1 >= self.max_retries:
                     break
                 await asyncio.sleep(0.5 * (2**attempt))
             except httpx.HTTPError as exc:

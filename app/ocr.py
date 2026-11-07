@@ -16,6 +16,8 @@ from .config import Settings
 from .datalab import DatalabClient
 from .protocol import BadRequest, ProviderError
 from .provider import ChatClient
+from .resolve import as_runtime_config
+from .runtime_config import RuntimeConfig
 
 _logger = logging.getLogger(__name__)
 
@@ -151,6 +153,10 @@ def _detect_file(data: bytes) -> tuple[str, str]:
     return "application/pdf", ".pdf"
 
 
+class InMemoryJobStore(dict[str, dict[str, Any]]):
+    """OCR job state; shared by every runtime bundle so a swap loses no job."""
+
+
 class OCRService:
     """Invoice OCR + DeepSeek structured extraction.
 
@@ -158,16 +164,38 @@ class OCRService:
     ``iap_extract_endpoint = http://myodoo-ai-gateway:8000``.
     """
 
-    def __init__(self, settings: Settings, chat: ChatClient) -> None:
-        self.settings = settings
+    def __init__(
+        self,
+        config: RuntimeConfig | Settings,
+        chat: ChatClient,
+        *,
+        extract_chat: ChatClient | None = None,
+        jobs: InMemoryJobStore | None = None,
+    ) -> None:
+        self.config = as_runtime_config(config)
         self.chat = chat
-        self.datalab = DatalabClient(settings)
-        self.jobs: dict[str, dict[str, Any]] = {}
+        self._extract_chat = extract_chat
+        engine = self.config.connection("ocr.engine")
+        params = self.config.ocr_engine_params()
+        key = engine.api_key
+        self.datalab = DatalabClient(
+            base_url=engine.base_url or "",
+            api_key=key.get_secret_value() if key else None,
+            mode=params.mode,
+            timeout=params.timeout_seconds,
+            poll_interval=params.poll_interval_seconds,
+            connect_timeout=self.config.globals.connect_timeout_seconds,
+        )
+        self.jobs: InMemoryJobStore = jobs if jobs is not None else InMemoryJobStore()
         self.tasks: set[asyncio.Task[Any]] = set()
         self._webhook_client = httpx.AsyncClient(
-            timeout=httpx.Timeout(settings.ocr_webhook_timeout_seconds),
+            timeout=httpx.Timeout(self.config.globals.ocr_webhook_timeout_seconds),
             follow_redirects=False,
         )
+
+    @property
+    def extract_chat(self) -> ChatClient:
+        return self._extract_chat if self._extract_chat is not None else self.chat
 
     async def close(self) -> None:
         for task in list(self.tasks):
@@ -178,7 +206,7 @@ class OCRService:
         await self._webhook_client.aclose()
 
     async def parse(self, params: dict[str, Any]) -> dict[str, Any]:
-        if not self.settings.ocr_enabled:
+        if not self.config.routes["ocr.engine"].enabled:
             raise ProviderError("OCR bu gateway'de etkin değil.")
         documents = params.get("documents") or []
         if not isinstance(documents, list) or not documents:
@@ -202,7 +230,7 @@ class OCRService:
             "OCR parse alındı: token=%s documents=%d mode=%s",
             token,
             len(documents),
-            self.settings.datalab_ocr_mode,
+            self.config.ocr_engine_params().mode,
         )
         return {"status": "success", "document_token": token}
 
@@ -271,7 +299,7 @@ class OCRService:
         last path segment.  Only Odoo's own request_done routes are accepted,
         so the gateway cannot be used as a generic SSRF proxy.
         """
-        if not self.settings.ocr_webhook_enabled:
+        if not self.config.globals.ocr_webhook_enabled:
             return None
         job = self.jobs.get(token) or {}
         raw = job.get("webhook_url")
@@ -288,7 +316,7 @@ class OCRService:
         # Odoo derives this URL from web.base.url, which is the public HTTPS
         # address.  The gateway has no public egress; when an internal base is
         # configured, keep Odoo's path but call the internal Odoo service.
-        internal_base = self.settings.odoo_webhook_base_url
+        internal_base = self.config.globals.odoo_webhook_base_url
         if internal_base:
             internal = urlsplit(internal_base.strip())
             if internal.scheme not in {"http", "https"} or not internal.netloc:
@@ -328,18 +356,18 @@ class OCRService:
             + json.dumps(INVOICE_SCHEMA, ensure_ascii=False)
         )
         payload = {
-            "model": self.settings.invoice_extraction_model_effective,
+            "model": self.config.routes["ocr.extract.invoice"].model,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": "OCR METNİ:\n\n" + ocr_text},
             ],
             "temperature": 0,
-            "max_tokens": max(1024, self.settings.invoice_extraction_max_tokens),
+            "max_tokens": max(1024, self.config.invoice_params().max_tokens),
             "response_format": {"type": "json_object"},
         }
-        response = await self.chat.chat_completion(
+        response = await self.extract_chat.chat_completion(
             payload,
-            timeout=self.settings.request_timeout_seconds,
+            timeout=self.config.globals.request_timeout_seconds,
         )
         choices = response.get("choices") or []
         if not choices:

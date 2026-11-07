@@ -18,6 +18,7 @@ from .protocol import (
     jsonrpc_error,
     jsonrpc_success,
 )
+from .resolve import as_runtime_config
 from .service import GatewayService
 
 _logger = logging.getLogger("odoo_ai_gateway")
@@ -37,15 +38,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        app.state.service = GatewayService(runtime_settings)
+        config = as_runtime_config(runtime_settings)
+        app.state.service = GatewayService(config)
         app.state.tasks = set()
         _logger.info(
             "Gateway başladı: provider=%s model=%s embeddings=%s/%s transcription=%s",
-            runtime_settings.provider_name,
-            runtime_settings.text_model,
-            runtime_settings.embeddings_enabled,
-            runtime_settings.embeddings_model,
-            runtime_settings.transcription_enabled,
+            config.connection("chat").kind,
+            config.routes["chat"].model,
+            config.routes["embeddings"].enabled,
+            config.routes["embeddings"].model,
+            config.routes["transcription"].enabled,
         )
         try:
             yield
@@ -109,24 +111,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {}
 
     @app.get("/healthz")
-    async def healthz() -> dict[str, Any]:
+    async def healthz(request: Request) -> dict[str, Any]:
+        config = request.app.state.service.config
+        routes = config.routes
         return {
             "status": "ok",
-            "provider": runtime_settings.provider_name,
-            "model": runtime_settings.text_model,
-            "api_key_configured": bool(runtime_settings.chat_api_key),
-            "embeddings_enabled": runtime_settings.embeddings_enabled,
-            "embeddings_provider": runtime_settings.embeddings_provider_name,
-            "embeddings_model": runtime_settings.embeddings_model,
-            "embeddings_dimensions": runtime_settings.embeddings_dimensions,
-            "transcription_enabled": runtime_settings.transcription_enabled,
-            "transcription_provider": runtime_settings.transcription_provider,
-            "transcription_model": runtime_settings.transcription_model,
-            "allow_inline_images": runtime_settings.allow_inline_images,
-            "ocr_enabled": runtime_settings.ocr_enabled,
-            "datalab_configured": bool(runtime_settings.datalab_key),
-            "datalab_ocr_mode": runtime_settings.datalab_ocr_mode,
-            "image_generation_enabled": runtime_settings.image_generation_enabled,
+            "provider": config.connection("chat").kind,
+            "model": routes["chat"].model,
+            "api_key_configured": bool(config.connection("chat").api_key),
+            "embeddings_enabled": routes["embeddings"].enabled,
+            "embeddings_provider": config.connection("embeddings").kind,
+            "embeddings_model": routes["embeddings"].model,
+            "embeddings_dimensions": config.embeddings_params().dimensions,
+            "transcription_enabled": routes["transcription"].enabled,
+            "transcription_provider": config.connection("transcription").kind,
+            "transcription_model": routes["transcription"].model,
+            "allow_inline_images": config.globals.allow_inline_images,
+            "ocr_enabled": routes["ocr.engine"].enabled,
+            "datalab_configured": bool(config.connection("ocr.engine").api_key),
+            "datalab_ocr_mode": config.ocr_engine_params().mode,
+            "image_generation_enabled": routes["image"].enabled,
         }
 
     @app.get("/")
