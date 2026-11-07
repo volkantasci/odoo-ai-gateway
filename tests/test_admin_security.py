@@ -102,5 +102,22 @@ def test_security_headers_present_on_every_response():
     for r in responses:
         assert r.headers["content-security-policy"] == EXPECTED_CSP == CSP
         assert r.headers["x-content-type-options"] == "nosniff"
-        assert r.headers["referrer-policy"] == "no-referrer"
+        assert r.headers["referrer-policy"] == "same-origin"
         assert r.headers["cache-control"] == "no-store"
+
+
+def test_origin_null_rejected():
+    r = make_client().post("/submit", headers={"Origin": "null"})
+    assert r.status_code == 403
+
+
+def test_missing_origin_rejected_without_default_header():
+    client = make_client()
+    assert "origin" not in {k.lower() for k in client.headers}
+    assert client.post("/submit").status_code == 403
+
+
+def test_matching_origin_accepted_and_foreign_rejected():
+    client = make_client()
+    assert client.post("/submit", headers={"Origin": f"http://{HOST}"}).status_code == 200
+    assert client.post("/submit", headers={"Origin": "http://evil.test"}).status_code == 403

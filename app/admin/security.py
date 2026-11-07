@@ -12,7 +12,10 @@ CSP = (
 SECURITY_HEADERS: list[tuple[bytes, bytes]] = [
     (b"content-security-policy", CSP.encode("ascii")),
     (b"x-content-type-options", b"nosniff"),
-    (b"referrer-policy", b"no-referrer"),
+    # Deviation from spec 7.3 (no-referrer): Chromium sends "Origin: null" on form POSTs
+    # under no-referrer, which the strict Origin check below would reject, making
+    # login/logout impossible. same-origin keeps the Referer off foreign sites.
+    (b"referrer-policy", b"same-origin"),
     (b"cache-control", b"no-store"),
 ]
 _SECURITY_NAMES = {name for name, _ in SECURITY_HEADERS}
