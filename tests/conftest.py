@@ -17,3 +17,12 @@ def password_hash_file(tmp_path) -> tuple[str, str]:
     path = str(tmp_path / "admin.hash")
     write_secret_file(path, PasswordHasher().hash(password) + "\n")
     return path, password
+
+
+@pytest.fixture
+def store(tmp_path):
+    from app.store import Store
+
+    instance = Store(str(tmp_path / "gateway.db"))
+    instance.init()
+    return instance
