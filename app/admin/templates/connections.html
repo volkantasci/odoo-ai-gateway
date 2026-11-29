@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Bağlantılar{% endblock %}
+{% block content %}
+<p><a href="/connections/new">Yeni bağlantı</a></p>
+<table>
+  <thead><tr><th>Kimlik</th><th>Tür</th><th>Ad</th><th>Temel URL</th><th>Anahtar</th><th>Durum</th><th></th></tr></thead>
+  <tbody>
+  {% for r in rows %}{% set c = r.conn %}
+  <tr>
+    <td><code>{{ c.id }}</code></td>
+    <td>{{ c.kind }}</td>
+    <td>{{ c.display_name }}</td>
+    <td>{{ c.base_url|fmt }} {{ r.url_src|source_badge }}</td>
+    <td>{{ r.status }}</td>
+    <td>{% if c.origin == "env" %}ortam (salt okunur){% elif c.enabled %}panel{% else %}panel · devre dışı{% endif %}</td>
+    <td><a href="/connections/{{ c.id }}">{% if c.origin == "env" %}Ayrıntı / Panele aktar{% else %}Düzenle{% endif %}</a></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

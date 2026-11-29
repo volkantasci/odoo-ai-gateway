@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Geçmiş{% endblock %}
+{% block content %}
+<p class="hint">Yapılandırma değişiklikleri ve oturum olayları. Anahtar değerleri hiçbir zaman kaydedilmez.</p>
+<table>
+  <thead><tr><th>Zaman</th><th>Kişi</th><th>IP</th><th>İşlem</th><th>Varlık</th><th>Değişiklikler</th><th>Sonuç</th></tr></thead>
+  <tbody>
+  {% for e in entries %}
+  <tr>
+    <td>{{ e.at }}</td><td>{{ e.actor }}</td><td>{{ e.source_ip|fmt }}</td>
+    <td><code>{{ e.action }}</code></td>
+    <td>{{ e.entity }}{% if e.entity_id %} <code>{{ e.entity_id }}</code>{% endif %}</td>
+    <td>{% for c in e.changes %}
+      <div>
+        <code>{{ c.field }}</code>
+        {% if c.change is defined %}: {{ c.change }}{% if c.via %} ({{ c.via }}){% endif %}
+        {% elif c.old is defined or c.new is defined %}: {{ c.old|fmt }} → {{ c.new|fmt }}
+        {% else %}{% for k, v in c.items() if k != "field" %} {{ k }}={{ v|fmt }}{% endfor %}{% endif %}
+      </div>{% endfor %}</td>
+    <td>{{ e.outcome }}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="7">Kayıt yok.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+<p class="pager">
+  {% if page > 1 %}<a href="/history?page={{ page - 1 }}">← Yeni kayıtlar</a>{% endif %}
+  Sayfa {{ page }} / {{ pages }} · {{ total }} kayıt
+  {% if page < pages %}<a href="/history?page={{ page + 1 }}">Eski kayıtlar →</a>{% endif %}
+</p>
+{% endblock %}

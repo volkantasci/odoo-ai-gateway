@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 
 from .config import Settings
-from .ocr import OCRService
+from .ocr import InMemoryJobStore, OCRService
 from .protocol import (
     BadRequest,
     ProviderError,
@@ -23,19 +23,11 @@ from .protocol import (
     parts_to_text,
 )
 from .provider import ChatClient, OpenAICompatibleClient
+from .resolve import as_runtime_config
+from .runtime_config import ConnectionConfig, RuntimeConfig
+from .scrub import scrub
 
 _logger = logging.getLogger(__name__)
-
-
-def _openrouter_headers(settings: Settings, provider: str) -> dict[str, str]:
-    if provider != "openrouter":
-        return {}
-    headers: dict[str, str] = {}
-    if settings.openrouter_referer:
-        headers["HTTP-Referer"] = settings.openrouter_referer
-    if settings.openrouter_title:
-        headers["X-OpenRouter-Title"] = settings.openrouter_title
-    return headers
 
 
 def _normalize(vector: list[float]) -> list[float]:
@@ -46,55 +38,94 @@ def _normalize(vector: list[float]) -> list[float]:
 
 
 class GatewayService:
-    def __init__(self, settings: Settings) -> None:
-        self.settings = settings
-        self.chat = ChatClient(settings)
-        self.ocr = OCRService(settings, self.chat)
+    def __init__(
+        self,
+        config: RuntimeConfig | Settings,
+        *,
+        jobs: InMemoryJobStore | None = None,
+        generation: int = 0,
+    ) -> None:
+        config = as_runtime_config(config)
+        self.config = config
+        self.generation = generation
+        self.in_flight = 0
+        g = config.globals
+        chat_conn = config.connection("chat")
+        self.chat = self._chat_client(config, chat_conn)
+        self.extract_chat: ChatClient | None = None
+        invoice_conn_id = config.routes["ocr.extract.invoice"].connection_id
+        if invoice_conn_id != config.routes["chat"].connection_id:
+            self.extract_chat = self._chat_client(
+                config, config.connection("ocr.extract.invoice")
+            )
+        self.ocr = OCRService(config, self.chat, extract_chat=self.extract_chat, jobs=jobs)
         self.embeddings_client: OpenAICompatibleClient | None = None
         self.transcription_client: OpenAICompatibleClient | None = None
         self.image_client: OpenAICompatibleClient | None = None
 
-        if settings.embeddings_enabled:
-            provider = settings.embeddings_provider_name
-            self.embeddings_client = OpenAICompatibleClient(
-                provider=provider,
-                base_url=settings.embeddings_base_url_effective,
-                api_key=settings.embeddings_api_key_effective,
-                model=settings.embeddings_model,
-                timeout=settings.request_timeout_seconds,
-                connect_timeout=settings.connect_timeout_seconds,
-                extra_headers=_openrouter_headers(settings, provider),
-                dimensions=settings.embeddings_dimensions,
-                input_type=settings.embeddings_input_type,
+        if config.routes["embeddings"].enabled:
+            params = config.embeddings_params()
+            self.embeddings_client = self._compatible_client(
+                config, "embeddings", dimensions=params.dimensions, input_type=params.input_type
             )
-        if settings.transcription_enabled:
-            self.transcription_client = OpenAICompatibleClient(
-                provider=settings.transcription_provider,
-                base_url=settings.transcription_base_url,
-                api_key=settings.transcription_api_key_effective,
-                model=settings.transcription_model,
-                timeout=settings.request_timeout_seconds,
-                connect_timeout=settings.connect_timeout_seconds,
-                extra_headers=_openrouter_headers(
-                    settings, settings.transcription_provider
-                ),
-            )
-        if settings.image_generation_enabled:
-            self.image_client = OpenAICompatibleClient(
-                provider=settings.image_provider,
-                base_url=settings.image_base_url,
-                api_key=settings.image_api_key_effective,
-                model=settings.image_model,
-                timeout=settings.request_timeout_seconds,
-                connect_timeout=settings.connect_timeout_seconds,
-            )
+        if config.routes["transcription"].enabled:
+            self.transcription_client = self._compatible_client(config, "transcription")
+        if config.routes["image"].enabled:
+            self.image_client = self._compatible_client(config, "image")
         self._callback_client = httpx.AsyncClient(
-            timeout=httpx.Timeout(settings.callback_timeout_seconds),
+            timeout=httpx.Timeout(g.callback_timeout_seconds),
+        )
+
+    @property
+    def busy(self) -> bool:
+        return self.in_flight > 0 or bool(self.ocr.tasks)
+
+    def grace_seconds(self) -> float:
+        g = self.config.globals
+        longest = max(g.request_timeout_seconds, self.config.ocr_engine_params().timeout_seconds)
+        return 2 * longest + 60
+
+    @staticmethod
+    def _key(conn: ConnectionConfig) -> str | None:
+        return conn.api_key.get_secret_value() if conn.api_key else None
+
+    def _chat_client(self, config: RuntimeConfig, conn: ConnectionConfig) -> ChatClient:
+        return ChatClient(
+            provider=conn.kind,
+            base_url=conn.base_url or "",
+            api_key=self._key(conn),
+            extra_headers=conn.extra_headers(),
+            timeout=config.globals.request_timeout_seconds,
+            connect_timeout=config.globals.connect_timeout_seconds,
+            max_retries=config.chat_params().retries,
+        )
+
+    def _compatible_client(
+        self,
+        config: RuntimeConfig,
+        feature: str,
+        *,
+        dimensions: int | None = None,
+        input_type: str | None = None,
+    ) -> OpenAICompatibleClient:
+        conn = config.connection(feature)
+        return OpenAICompatibleClient(
+            provider=conn.kind,
+            base_url=conn.base_url or "",
+            api_key=self._key(conn),
+            model=config.routes[feature].model or "",
+            timeout=config.globals.request_timeout_seconds,
+            connect_timeout=config.globals.connect_timeout_seconds,
+            extra_headers=conn.extra_headers(),
+            dimensions=dimensions,
+            input_type=input_type,
         )
 
     async def close(self) -> None:
         await self.ocr.close()
         await self.chat.close()
+        if self.extract_chat:
+            await self.extract_chat.close()
         await self._callback_client.aclose()
         for client in (self.embeddings_client, self.transcription_client, self.image_client):
             if client:
@@ -105,7 +136,7 @@ class GatewayService:
         if params.get("image_generation"):
             assistant = await self._generate_image(params)
         else:
-            payload, timeout = build_completion_request(params, self.settings)
+            payload, timeout = build_completion_request(params, self.config)
             try:
                 response = await self.chat.chat_completion(payload, timeout=timeout)
             except ProviderError as exc:
@@ -123,19 +154,22 @@ class GatewayService:
             assistant = openai_response_to_odoo(
                 response,
                 model=payload["model"],
-                provider=self.settings.provider_name,
+                provider=self.config.connection("chat").kind,
             )
 
+        reasoning_model = self.config.routes["chat.reasoning"].model
+        logged_model = (
+            params.get("boost_reasoning") and reasoning_model
+        ) or self.config.routes["chat"].model
         _logger.info(
             "completion provider=%s usage=%r model=%r tools=%d duration=%.2fs",
-            self.settings.provider_name,
+            self.config.connection("chat").kind,
             params.get("usage"),
-            (params.get("boost_reasoning") and self.settings.text_reasoning_model)
-            or self.settings.text_model,
+            logged_model,
             len(params.get("tools") or []),
             time.monotonic() - started,
         )
-        if self.settings.log_prompts:
+        if self.config.log_prompts:
             messages = json.dumps(params.get("messages"), ensure_ascii=False)[:4000]
             _logger.debug("messages=%s", messages)
         return assistant
@@ -154,9 +188,9 @@ class GatewayService:
         except Exception as exc:  # noqa: BLE001 - always notify Odoo
             _logger.exception("AI isteği başarısız oldu: request_uuid=%s", request_uuid)
             llm_result = False
-            llm_error = str(exc)[:1000]
+            llm_error = scrub(str(exc))[:1000]
 
-        url = callback_url(params, self.settings)
+        url = callback_url(params, self.config)
         if not url:
             _logger.error("Webhook URL bulunamadı: request_uuid=%s", request_uuid)
             return
@@ -169,7 +203,7 @@ class GatewayService:
             "llm_error": llm_error,
             "signature": signature,
         }
-        for attempt in range(self.settings.callback_retries):
+        for attempt in range(self.config.globals.callback_retries):
             try:
                 response = await self._callback_client.post(url, json=body)
                 if 200 <= response.status_code < 300:
@@ -190,7 +224,7 @@ class GatewayService:
                     request_uuid,
                     type(exc).__name__,
                 )
-            if attempt + 1 < self.settings.callback_retries:
+            if attempt + 1 < self.config.globals.callback_retries:
                 await asyncio.sleep(0.5 * (2**attempt))
         _logger.error("Odoo callback teslim edilemedi: request_uuid=%s", request_uuid)
 
@@ -225,7 +259,7 @@ class GatewayService:
             ],
             "provider_metadata": {
                 "gateway": "odoo-ai-gateway",
-                "provider": self.settings.image_provider,
+                "provider": self.config.connection("image").kind,
             },
         }
 
@@ -245,7 +279,7 @@ class GatewayService:
                 "Embedding hizmeti bu gateway'de etkin değil. "
                 "EMBEDDINGS_ENABLED=true ve geçerli bir sağlayıcı yapılandırması gerekir."
             )
-        return self.settings.embeddings_model
+        return self.config.routes["embeddings"].model or ""
 
     async def supported_embedding_models(self) -> list[str]:
         if not self.embeddings_client:
@@ -253,7 +287,7 @@ class GatewayService:
                 "Embedding hizmeti bu gateway'de etkin değil. "
                 "EMBEDDINGS_ENABLED=true ve geçerli bir sağlayıcı yapılandırması gerekir."
             )
-        return [self.settings.embeddings_model]
+        return [self.config.routes["embeddings"].model or ""]
 
     async def embeddings(self, params: dict[str, Any]) -> dict[str, Any]:
         if not self.embeddings_client:
@@ -277,13 +311,14 @@ class GatewayService:
                 inputs.append(parts_to_text(item))
 
         vectors = await self.embeddings_client.embeddings(inputs)
-        expected = self.settings.embeddings_dimensions
+        embeddings_params = self.config.embeddings_params()
+        expected = embeddings_params.dimensions
         if expected:
             normalized: list[list[float]] = []
             for vector in vectors:
                 if len(vector) == expected:
                     normalized.append(vector)
-                elif self.settings.embeddings_allow_truncate and len(vector) > expected:
+                elif embeddings_params.allow_truncate and len(vector) > expected:
                     normalized.append(_normalize(vector[:expected]))
                 else:
                     raise ProviderError(
@@ -294,8 +329,8 @@ class GatewayService:
             vectors = normalized
         _logger.info(
             "embeddings provider=%s model=%s inputs=%d dimensions=%s",
-            self.settings.embeddings_provider_name,
-            self.settings.embeddings_model,
+            self.config.connection("embeddings").kind,
+            self.config.routes["embeddings"].model,
             len(inputs),
             expected,
         )

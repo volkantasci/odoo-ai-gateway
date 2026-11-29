@@ -1,0 +1,48 @@
+{% from "_macros.html" import tri, effective %}
+<section class="card" id="route-{{ f.slug }}">
+  <h2>{{ f.label }} <code>{{ f.name }}</code></h2>
+  {% if f.notice or f.errors %}{% with notice=f.notice, errors=f.errors %}{% include "_errors.html" %}{% endwith %}{% endif %}
+  {% if f.confirm is not none %}
+    {% with confirm=f.confirm, confirm_action=f.action, confirm_target="route-" ~ f.slug %}{% include "_embeddings_confirm.html" %}{% endwith %}
+  {% endif %}
+  <form method="post" action="{{ f.action }}" hx-post="{{ f.action }}" hx-target="#route-{{ f.slug }}" hx-swap="outerHTML">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="page" value="{{ f.page }}">
+    <label>Bağlantı
+      <select name="connection_id">
+        <option value=""{% if not f.connection.value %} selected{% endif %}>Ortamdan ({{ f.connection.env_default }})</option>
+        {% for cid, label in f.connection.options %}<option value="{{ cid }}"{% if cid == f.connection.value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    {{ effective(f.connection.effective, f.connection.src) }}
+    {% if f.model %}
+    <label>Model
+      <input type="text" name="model" value="{{ f.model.value }}" placeholder="{{ f.model.placeholder }}" autocomplete="off">
+    </label>
+    <span class="effective">Ortam değeri: {{ f.model.placeholder|fmt }} {{ f.model.env_src|source_badge }}</span>
+    {{ effective(f.model.effective, f.model.src) }}
+    {% endif %}
+    {% if f.enabled %}
+    <label>Etkin {{ tri("enabled", f.enabled.value, f.enabled.env_label) }}</label>
+    {{ effective(f.enabled.effective, f.enabled.src) }}
+    {% endif %}
+    {% for p in f.params %}
+    <label>{{ p.label }}
+      {% if p.kind == "bool" %}{{ tri(p.field, p.value, p.placeholder) }}
+      {% elif p.kind == "mode" %}
+      <select name="{{ p.field }}">
+        <option value=""{% if not p.value %} selected{% endif %}>Ortamdan ({{ p.placeholder }})</option>
+        {% for c in p.choices %}<option value="{{ c }}"{% if c == p.value %} selected{% endif %}>{{ c }}</option>{% endfor %}
+      </select>
+      {% else %}
+      <input type="text" name="{{ p.field }}" value="{{ p.value }}" placeholder="{{ p.placeholder }}" autocomplete="off">
+      {% endif %}
+    </label>
+    {{ effective(p.effective, p.src) }}
+    {% endfor %}
+    <button type="submit">Kaydet</button>
+    <button type="submit" formaction="/features/{{ f.name }}/test"
+            hx-post="/features/{{ f.name }}/test" hx-target="#test-{{ f.slug }}" hx-swap="innerHTML">Sına</button>
+    <div id="test-{{ f.slug }}" aria-live="polite"></div>
+  </form>
+</section>

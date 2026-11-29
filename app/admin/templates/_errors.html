@@ -1,0 +1,7 @@
+{% if notice %}<p class="notice ok" role="status">{{ notice }}</p>{% endif %}
+{% if errors %}
+<div class="notice error" role="alert">
+  <p>Değişiklik kaydedilemedi:</p>
+  <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+</div>
+{% endif %}

@@ -284,6 +284,10 @@ cp .env.example .env
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
+`uvicorn app.main:app` yapılandırma deposunu ve yönetim panelini başlatmaz;
+`GATEWAY_DB_PATH` bu giriş noktasında yok sayılır (bir uyarı günlüğe yazılır).
+Depoyu ve paneli kullanmak için `python -m app.serve` ile başlatın.
+
 ### 2. Docker
 
 ```bash
@@ -313,7 +317,8 @@ ai.use_webhook = True
 ```
 
 `ai.webhook_url` gateway'in Odoo'ya erişebildiği iç adres olmalıdır. Gateway
-container'ı `myodoo-internal` ağındadır ve dışarıya port açmaz.
+container'ı `myodoo-internal` ağındadır. Odoo'ya bakan 8000 portu dışarıya açılmaz; yalnızca yönetim paneli
+portu (8001) host loopback'ine yayımlanır (bkz. "Yönetim paneli").
 
 ## Podman quadlet
 
@@ -328,10 +333,14 @@ ContainerName=myodoo-ai-gateway
 Image=localhost/myodoo-ai-gateway:local
 Network=myodoo-internal
 NetworkAlias=odoo-ai-gateway
+PublishPort=127.0.0.1:8001:8001
 EnvironmentFile=%h/services/odoo-ai-gateway-runtime/gateway.env
 Volume=%h/services/myodoo/secrets/deepseek_api_key:/run/secrets/deepseek_api_key:ro,Z
 Volume=%h/services/myodoo/secrets/openrouter_api_key:/run/secrets/openrouter_api_key:ro,Z
 Volume=%h/services/myodoo/secrets/datalab_api_key:/run/secrets/datalab_api_key:ro,Z
+Volume=%h/services/myodoo/secrets/gateway_master_key:/run/secrets/gateway_master_key:ro,Z
+Volume=%h/services/myodoo/secrets/gateway_admin_password_hash:/run/secrets/gateway_admin_password_hash:ro,Z
+Volume=%h/services/odoo-ai-gateway-runtime/data:/data:Z
 User=1005:1005
 UserNS=keep-id
 
@@ -344,13 +353,232 @@ WantedBy=default.target
 ```
 
 `gateway.env` içeriği `deploy/gateway.env.example` dosyasından kopyalanır.
-`myodoo-web` ile aynı `myodoo-internal` ağında olmalıdır. Dışarıya publish port
-verilmemelidir.
+`myodoo-web` ile aynı `myodoo-internal` ağında olmalıdır. Tek publish port,
+host loopback'ine bağlı yönetim paneli portudur (`127.0.0.1:8001`); 8000 asla
+publish edilmez. Birim dosyasının güncel hali `deploy/myodoo-ai-gateway.container`
+dosyasındadır.
+
+## Yönetim paneli
+
+Panel, sağlayıcı bağlantılarını, özellik yönlendirmelerini (model, açık/kapalı,
+parametreler), OCR ve genel ayarları yeniden başlatma gerektirmeden değiştirmeyi
+sağlar. Arayüz Türkçedir. Odoo tarafında hiçbir değişiklik gerekmez; Odoo 8000
+portunu kullanmaya devam eder.
+
+### Öncelik ve rozetler
+
+Her alan için geçerli değer şu sırayla belirlenir (üstteki kazanır):
+
+1. **panel**: panelde kaydedilmiş değer (yalnızca o alanı geçersiz kılar);
+2. **ortam**: ortam değişkeni, `.env` veya `gateway.env`;
+3. **dosya**: yalnızca anahtarlar için `*_FILE` ile gösterilen secret dosyası;
+4. **varsayılan**: koddaki varsayılan.
+
+Paneldeki bir alanı boş bırakıp kaydetmek geçersiz kılmayı kaldırır; sıradaki kaynak
+geçerli olur. Her değerin yanında kaynağını gösteren rozet bulunur: `panel`, `ortam`,
+`dosya`, `varsayılan`. Başka yerden devralınan değerin yanında "← `<yer>`" yazar
+(örneğin embedding anahtarının metin bağlantısından devralınması). Ortam
+bağlantıları düzenlenemez; "Panele aktar" ile panele kopyalanır, anahtar yalnızca
+siz işaretlerseniz ve şifrelenerek kopyalanır.
+
+Sayfalar: Genel bakış, Bağlantılar, Özellikler, OCR, Ayarlar, Geçmiş.
+
+### Erişim: SSH tüneli
+
+Panel yalnızca `ADMIN_ENABLED=true` ise başlar (varsayılan `false`; değer
+`deploy/gateway.env.example` dosyasından gelir). Panel, container içinde `0.0.0.0:8001` üzerinde dinler; quadlet bunu host'ta yalnızca
+`127.0.0.1:8001` olarak yayımlar. Kendi makinenizden:
+
+```bash
+ssh -L 8001:127.0.0.1:8001 <host>
+```
+
+Ardından tarayıcıda `http://127.0.0.1:8001` açın; giriş yalnızca parola ile yapılır (kullanıcı adı yoktur). Yerel
+tarafta farklı bir port kullanırsanız (örneğin `-L 9001:127.0.0.1:8001`),
+`gateway.env` içindeki `ADMIN_ALLOWED_HOSTS` değerine o host:port çiftini de ekleyin
+(varsayılan `127.0.0.1:8001,localhost:8001`) ve container'ı yeniden başlatın.
+Listede olmayan `Host` başlığı 403 alır. HTTPS ile çalışan bir kapının arkasına
+alırsanız `ADMIN_COOKIE_SECURE=true` yapın.
+
+Kural: 8001 portu yalnızca loopback ve SSH tüneli ile kullanılır. Ortak bir reverse
+proxy'nin arkasına konmamalı, loopback dışına publish edilmemelidir.
+
+### Kaynak adresi ölçümü ve giriş sınırlaması
+
+`myodoo-internal` ağındaki diğer container'lar (örneğin Odoo) 8001 portuna
+container adresiyle erişebilir; bu yüzden her istekte parola, `Host` ve `Origin`
+denetimi uygulanır. Kaynak IP'ye göre izin listesi eklenip eklenmeyeceğini belirlemek
+için rootless Podman'in yayımlanmış porttan gelen trafikte container'a hangi kaynak
+adresi gösterdiği ölçüldü:
+
+- yayımlanmış porttan gelen istemci adresi container yeniden başlatılmadan önce
+  `10.89.3.2`, sonra `10.89.3.3` idi (kararlı değil);
+- aynı ağdaki başka bir container `10.89.3.4` olarak görüldü.
+
+Adres kararlı olmadığı için kaynak IP izin listesi **yoktur**; bunun için bir ayar
+bulunmaz. Koruma parola, `Host` listesi, `Origin`
+denetimi ve loopback yayımıdır.
+
+Sonuç olarak giriş denemesi sınırlaması kaynak adrese göre tutulur ve yayımlanmış port
+arkasında tüm istemciler aynı adresi paylaşır. Art arda 5 hatalı girişten sonra
+meşru yönetici de en fazla 15 dakikaya kadar engellenebilir (engel 1 dakikayla başlar,
+her hatada ikiye katlanır). Bu durumda bekleyin; başarılı giriş sayacı sıfırlar.
+Sınırlama bellekte tutulur, container yeniden başlayınca sıfırlanır.
+
+### Ana anahtar ve parola özetini oluşturma
+
+API anahtarları SQLite'ta ana anahtarla şifrelenir. Ana anahtar ve yönetici parola
+özeti, imajla ve quadlet'in kullanıcısı olarak oluşturulur (kabukta `%h` yerine `~`).
+Komutlar var olan bir dosyanın üzerine yazmaz ve anahtarı ekrana yazdırmaz:
+
+```bash
+podman run --rm -it --userns=keep-id --user 1005:1005 \
+  -v ~/services/myodoo/secrets:/out:Z \
+  localhost/myodoo-ai-gateway:local \
+  python -m app.admin gen-master-key --output /out/gateway_master_key
+
+podman run --rm -it --userns=keep-id --user 1005:1005 \
+  -v ~/services/myodoo/secrets:/out:Z \
+  localhost/myodoo-ai-gateway:local \
+  python -m app.admin hash-password --output /out/gateway_admin_password_hash
+```
+
+`hash-password` parolayı iki kez, ekrana yansıtmadan sorar; en az 12 karakter
+gerekir. Komut var olan dosyanın üzerine yazmaz ve `mv` bind mount'u bozar (aşağıya
+bakın); bu yüzden parolayı değiştirmek için:
+
+```bash
+podman run --rm -it --userns=keep-id --user 1005:1005 \
+  -v ~/services/myodoo/secrets:/out:Z \
+  localhost/myodoo-ai-gateway:local \
+  python -m app.admin hash-password --output /out/gateway_admin_password_hash.new
+cd ~/services/myodoo/secrets
+cat gateway_admin_password_hash.new > gateway_admin_password_hash
+rm gateway_admin_password_hash.new
+```
+
+Parola özeti dosyası her girişte yeniden okunur; yerinde yeniden yazma sonrası
+yeniden başlatma gerekmez.
+
+### Veri dizini
+
+SQLite veritabanı container içinde `/data/gateway.db` olarak durur. Host dizini ilk
+başlatmadan önce hazırlanmalıdır; quadlet'teki `User=1005:1005` ve `UserNS=keep-id`
+nedeniyle dizin uid 1005'e ait olmalı ve kipi `0700` olmalıdır:
+
+```bash
+mkdir -p ~/services/odoo-ai-gateway-runtime/data
+chmod 0700 ~/services/odoo-ai-gateway-runtime/data
+# komutları çalıştıran kullanıcı uid 1005 değilse:
+#   sudo chown 1005:1005 ~/services/odoo-ai-gateway-runtime/data
+ls -lnd ~/services/odoo-ai-gateway-runtime/data
+```
+
+`ls -ln` çıktısında sahip sütununun 1005 olduğunu doğrulayın; keep-id ile host
+sahibinin nasıl eşlendiği kurulumdan kuruluma değişebileceği için tahmin etmeyin,
+`ls -ln` ile doğrulayın.
+
+### Güncelleme sırası
+
+Yeni quadlet dosyası; veri dizinini, ana anahtar dosyasını ve parola özeti
+dosyasını volume olarak bağlar. Bunlardan biri host'ta yoksa podman container'ı
+başlatamaz ve Odoo AI kesintiye uğrar. Bu nedenle sıra şöyledir:
+
+1. Veri dizinini oluşturun (`Veri dizini` bölümü).
+2. Ana anahtar dosyasını oluşturun (`Ana anahtar ve parola özetini oluşturma`).
+3. Parola özeti dosyasını oluşturun (aynı bölüm).
+4. Ancak bundan sonra yeni quadlet dosyasını kurun, `systemctl --user daemon-reload`
+   çalıştırın ve servisi yeniden başlatın.
+
+### Yedekleme
+
+`/data/gateway.db` (host'ta `~/services/odoo-ai-gateway-runtime/data/gateway.db`) ve
+ana anahtar dosyası (`gateway_master_key`) **ayrı yerlerde** saklanır; asla aynı
+arşivde tutulmaz. Veritabanını tek başına ele geçiren kişi şifreli anahtarları
+çözemez; anahtar kaybolursa kayıtlı API anahtarları geri alınamaz ve panelden yeniden
+girilmelidir.
+
+### Ana anahtar döndürme
+
+Sıra önemlidir:
+
+0. Birim, `mv` sonrasındaki 3. adımdaki yeniden başlatmaya kadar eski anahtarla
+   çalışmaya devam eder.
+1. Eski anahtarı yedekleyin, sonra yeni anahtar için yer açın ve yeni anahtarı üretin
+   (komut var olan dosyanın üzerine yazmaz):
+
+   ```bash
+   cd ~/services/myodoo/secrets
+   mv gateway_master_key gateway_master_key_previous
+   podman run --rm -it --userns=keep-id --user 1005:1005 \
+     -v ~/services/myodoo/secrets:/out:Z \
+     localhost/myodoo-ai-gateway:local \
+     python -m app.admin gen-master-key --output /out/gateway_master_key
+   ```
+
+2. Quadlet'e eski anahtarı da salt okunur bağlayın ve `gateway.env` içinde yolunu verin:
+
+   ```ini
+   Volume=%h/services/myodoo/secrets/gateway_master_key_previous:/run/secrets/gateway_master_key_previous:ro,Z
+   ```
+
+   ```dotenv
+   GATEWAY_MASTER_KEY_PREVIOUS_FILE=/run/secrets/gateway_master_key_previous
+   ```
+
+3. Birimi yeniden başlatın (`systemctl --user daemon-reload` ve
+   `systemctl --user restart myodoo-ai-gateway`).
+4. Yeniden şifreleyin; çıktı, yeniden şifrelenen kayıt sayısıdır:
+
+   ```bash
+   podman exec myodoo-ai-gateway python -m app.admin rotate-master-key
+   ```
+
+   Bazı anahtarlar çözülemezse komut hiçbir şeyi değiştirmeden hata verir.
+5. 3. adımdaki yeniden başlatma yeni anahtarı zaten yüklediği için ek bir okutma
+   gerekmez; anahtar dosyalarını sonradan yerinde değiştirirseniz panelde
+   **"Ortam dosyalarını yeniden oku"** düğmesi (veya yeniden başlatma) kullanılır.
+6. `Volume=...gateway_master_key_previous` satırını ve
+   `GATEWAY_MASTER_KEY_PREVIOUS_FILE` değişkenini kaldırın, birimi yeniden başlatın.
+   Eski anahtar dosyasını, yedekleri doğruladıktan sonra silin.
+
+### Secret dosyalarını yerinde yeniden yazma
+
+Tek dosya bind mount'u dosyanın inode'unu izler. `mv` veya değiştirerek kopyalama
+yeni inode oluşturur ve container eski içeriği görmeye devam eder. Bu yüzden mevcut
+bir secret dosyası (API anahtarı, parola özeti) yerinde yeniden yazılır:
+
+```bash
+cat yeni_anahtar > ~/services/myodoo/secrets/deepseek_api_key
+```
+
+Ardından panelde **"Ortam dosyalarını yeniden oku"** düğmesine basın. Bu işlem
+`*_FILE` secret dosyalarını ve ana anahtar dosyalarını yeniden okur. Ortam
+değişkenleri (`gateway.env`) için container'ın yeniden başlatılması gerekir.
+`gen-master-key` ve `hash-password` var olan dosyayı ezmediği için yeni bir `.new`
+dosyasına yazılıp `cat yeni > mevcut` ile yerinde kopyalanır ve `.new` silinir
+(parola için yukarıdaki örnek; ana anahtar için "Ana anahtar döndürme").
+
+### Anahtarlarla çalışma kuralları
+
+- Kayıtlı anahtarlar kaydedildikten sonra hiçbir yerde gösterilmez. Anahtar alanı
+  her zaman boş gelir; yanında yalnızca durum yazar ("Anahtar kayıtlı", "Anahtar
+  dosyadan", "Anahtar ortamdan", "Anahtar yok", "Anahtar çözülemedi").
+- Alanı boş bırakıp kaydetmek anahtarı değiştirmez. Yeni bir anahtar yazıp kaydetmek
+  onu değiştirir. Silmek için ayrı "Kayıtlı anahtarı sil" düğmesi vardır.
+- Bağlantı testi, formdaki (henüz kaydedilmemiş) değerlerle çalışır. Anahtar alanı
+  boş ve temel URL değiştirilmişse test, kayıtlı/geçerli anahtarı yeni URL'ye
+  gönderir; bu yüzden URL'yi yalnızca güvendiğiniz bir sağlayıcıya çevirin. Test
+  sonucu yalnızca durum kodu, süre ve kısaltılmış, temizlenmiş mesajı içerir.
+- Embedding modeli, boyutu veya temel URL'si değişirse panel, Odoo'daki saklı
+  vektörlerin kullanılamaz hale geleceğini belirten bir onay ister.
+- Değişiklik geçmişi (Geçmiş sayfası) model adı, temel URL gibi alanların eski ve yeni
+  değerlerini tutar; anahtarlar için yalnızca "kaydedildi/değiştirildi/silindi" yazar.
 
 ## Test
 
 ```bash
-pytest
+uv run --no-project --python 3.12 --with-requirements requirements-dev.txt python -m pytest -q
 ```
 
 Smoke test:
@@ -396,7 +624,8 @@ curl -s http://127.0.0.1:8000/api/odoo_ai/1/get_embeddings \
   üzerinden okunur.
 - Rootless Podman'de secret dosyaları `odoo:odoo 640` olabilir; container
   `User=1005:1005` + `UserNS=keep-id` ile host `odoo` kullanıcısına eşlenir.
-- Container dışarıya port açmaz; yalnızca `myodoo-internal` ağından erişilir.
+- Odoo'ya bakan 8000 portu dışarıya açılmaz; yalnızca `myodoo-internal` ağından erişilir.
+  Yönetim paneli (8001) yalnızca host loopback'inde yayımlanır; ayrıntılar "Yönetim paneli" bölümünde.
 - Odoo'nun gönderdiği `account_token` ve `dbuuid` gateway tarafından kullanılmaz.
 - Promptlarda müşteri/şirket verisi bulunabilir. OpenRouter/DeepSeek'e veri
   göndermeden önce veri işleme ve KVKK/GDPR gereksinimlerini değerlendirin.

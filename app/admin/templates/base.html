@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"includeIndicatorStyles": false}'>
+  <title>{% block title %}{{ title }}{% endblock %}</title>
+  <link rel="stylesheet" href="/static/admin.css">
+  <script src="/static/htmx.min.js"></script>
+</head>
+<body{% if csrf_token %} hx-headers='{{ {"X-CSRF-Token": csrf_token}|tojson }}'{% endif %}>
+  <main>
+    {% if csrf_token %}
+    <form method="post" action="/logout" class="logout">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit">Çıkış</button>
+    </form>
+    {% endif %}
+    {% if csrf_token %}
+    <nav>
+      <a href="/">Genel bakış</a>
+      <a href="/connections">Bağlantılar</a>
+      <a href="/features">Özellikler</a>
+      <a href="/ocr">OCR</a>
+      <a href="/settings">Ayarlar</a>
+      <a href="/history">Geçmiş</a>
+    </nav>
+    {% endif %}
+    <h1>{{ title }}</h1>
+    {% for banner in banners or [] %}<p class="notice error banner" role="alert">{{ banner }}</p>{% endfor %}
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

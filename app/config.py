@@ -114,6 +114,25 @@ class Settings(BaseSettings):
     max_request_bytes: int = 25_000_000
     allow_inline_images: bool = False
 
+    # ------------------------------------------------------------------
+    # Admin store (bootstrap settings, never editable in the UI)
+    # ------------------------------------------------------------------
+    public_host: str = "0.0.0.0"
+    public_port: int = 8000
+    admin_enabled: bool = False
+    admin_host: str = "127.0.0.1"
+    admin_port: int = 8001
+    admin_allowed_hosts: str = "127.0.0.1:8001,localhost:8001"
+    admin_cookie_secure: bool = False
+    gateway_db_path: str | None = None
+    gateway_master_key_file: str | None = "/run/secrets/gateway_master_key"
+    gateway_master_key_previous_file: str | None = None
+    gateway_admin_password_hash_file: str | None = "/run/secrets/gateway_admin_password_hash"
+
+    @property
+    def admin_allowed_host_set(self) -> set[str]:
+        return {h.strip().lower() for h in self.admin_allowed_hosts.split(",") if h.strip()}
+
     @staticmethod
     def _read_secret_file(path: str | None) -> str | None:
         if not path:

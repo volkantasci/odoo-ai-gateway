@@ -1,0 +1,5 @@
+<div class="notice {{ 'ok' if result.ok else 'error' }} test-result" role="status">
+  <strong>{{ "Başarılı" if result.ok else "Başarısız" }}</strong>:
+  {{ result.message }}
+  <span class="hint">({{ result.latency_ms }} ms)</span>
+</div>
