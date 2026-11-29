@@ -110,6 +110,106 @@ Kurallar:
 JSON şeması:
 """.strip()
 
+EXPENSE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "description": {"type": ["string", "null"]},
+        "date": {"type": ["string", "null"], "description": "YYYY-MM-DD"},
+        "currency": {"type": ["string", "null"], "description": "ISO 4217"},
+        "subtotal": {"type": ["number", "null"]},
+        "tax_amount": {"type": ["number", "null"]},
+        "tax_rate": {"type": ["number", "null"]},
+        "total": {"type": ["number", "null"]},
+        "vendor_name": {"type": ["string", "null"]},
+        "vendor_vat": {"type": ["string", "null"]},
+        "category_hint": {
+            "type": ["string", "null"],
+            "description": "meals, travel, accommodation, fuel, office, communication, other",
+        },
+        "payment_method": {"type": ["string", "null"]},
+        "receipt_number": {"type": ["string", "null"]},
+        "extra_fields": {"type": "object", "additionalProperties": True},
+    },
+}
+
+EXPENSE_SYSTEM_PROMPT = """
+Sen bir masraf fişi / perakende satış fişi veri çıkarım motorusun. Verilen OCR
+metninden harcama bilgilerini yapılandırılmış JSON'a çevir. Yalnızca geçerli JSON döndür.
+
+Kurallar:
+- OCR metninde olmayan bilgiyi uydurma; bilinmeyen alanları null bırak.
+- Tarihleri YYYY-MM-DD, tutarları ondalık nokta ile sayı, para birimini ISO 4217
+  kodu (TRY, USD, EUR) olarak ver.
+- KDV oranını yüzde sayısı olarak ver (ör. 20, 10, 1).
+- Harcama kategorisi ipucunu (meals, travel, accommodation, fuel, office,
+  communication, other) `category_hint` alanına yaz.
+- JSON dışında açıklama, markdown veya kod bloğu yazma.
+
+JSON şeması:
+""".strip()
+
+APPLICANT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "full_name": {"type": ["string", "null"]},
+        "email": {"type": ["string", "null"]},
+        "phone": {"type": ["string", "null"]},
+        "mobile": {"type": ["string", "null"]},
+        "linkedin": {"type": ["string", "null"]},
+        "location": {"type": ["string", "null"]},
+        "summary": {"type": ["string", "null"]},
+        "experience_years": {"type": ["number", "null"]},
+        "skills": {"type": "array", "items": {"type": "string"}},
+        "languages": {"type": "array", "items": {"type": "string"}},
+        "education": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "school": {"type": ["string", "null"]},
+                    "degree": {"type": ["string", "null"]},
+                    "field": {"type": ["string", "null"]},
+                    "year": {"type": ["string", "null"]},
+                },
+            },
+        },
+        "work_experience": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "company": {"type": ["string", "null"]},
+                    "role": {"type": ["string", "null"]},
+                    "period": {"type": ["string", "null"]},
+                    "highlights": {"type": ["string", "null"]},
+                },
+            },
+        },
+        "extra_fields": {"type": "object", "additionalProperties": True},
+    },
+}
+
+APPLICANT_SYSTEM_PROMPT = """
+Sen bir özgeçmiş (CV) veri çıkarım motorusun. Verilen OCR metninden aday
+bilgilerini yapılandırılmış JSON'a çevir. Yalnızca geçerli JSON döndür.
+
+Kurallar:
+- OCR metninde olmayan bilgiyi uydurma; bilinmeyen alanları null veya boş liste bırak.
+- Ad soyad, e-posta, telefon, LinkedIn, konum, özet, yetkinlikler, diller, eğitim
+  ve iş deneyimini ilgili alanlara çıkar.
+- JSON dışında açıklama, markdown veya kod bloğu yazma.
+
+JSON şeması:
+""".strip()
+
+OCR_DOC_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
+    "invoice": (INVOICE_SYSTEM_PROMPT, INVOICE_SCHEMA),
+    "expense": (EXPENSE_SYSTEM_PROMPT, EXPENSE_SCHEMA),
+    "applicant": (APPLICANT_SYSTEM_PROMPT, APPLICANT_SCHEMA),
+}
+
 
 def _strip_json_fences(text: str) -> str:
     value = text.strip()
@@ -206,9 +306,13 @@ class OCRService:
         await self.datalab.close()
         await self._webhook_client.aclose()
 
-    async def parse(self, params: dict[str, Any]) -> dict[str, Any]:
+    async def parse(
+        self, params: dict[str, Any], *, doc_type: str = "invoice"
+    ) -> dict[str, Any]:
         if not self.config.routes["ocr.engine"].enabled:
             raise ProviderError("OCR bu gateway'de etkin değil.")
+        if doc_type not in OCR_DOC_SPECS:
+            raise BadRequest(f"Desteklenmeyen OCR belge türü: {doc_type}")
         documents = params.get("documents") or []
         if not isinstance(documents, list) or not documents:
             raise BadRequest("OCR parse isteğinde documents listesi zorunludur.")
@@ -219,17 +323,19 @@ class OCRService:
         webhook_url = params.get("webhook_url")
         self.jobs[token] = {
             "status": "processing",
+            "doc_type": doc_type,
             "created": time.time(),
             "result": None,
             "error": None,
             "webhook_url": webhook_url if isinstance(webhook_url, str) else None,
         }
-        task = asyncio.create_task(self._process(token, documents))
+        task = asyncio.create_task(self._process(token, documents, doc_type=doc_type))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
         _logger.info(
-            "OCR parse alındı: token=%s documents=%d mode=%s",
+            "OCR parse alındı: token=%s doc_type=%s documents=%d mode=%s",
             token,
+            doc_type,
             len(documents),
             self.config.ocr_engine_params().mode,
         )
@@ -254,7 +360,9 @@ class OCRService:
         # provider.  The local gateway has no remote training feedback loop.
         return {"status": "success"}
 
-    async def _process(self, token: str, documents: list[Any]) -> None:
+    async def _process(
+        self, token: str, documents: list[Any], *, doc_type: str = "invoice"
+    ) -> None:
         job = self.jobs[token]
         try:
             text_chunks: list[str] = []
@@ -273,22 +381,28 @@ class OCRService:
                 )
                 text_chunks.append(str(ocr["text"]))
                 _logger.info(
-                    "Datalab OCR tamamlandı: token=%s page_count=%s cost=%s",
+                    "Datalab OCR tamamlandı: token=%s doc_type=%s page_count=%s cost=%s",
                     token,
+                    doc_type,
                     ocr.get("page_count"),
                     ocr.get("cost"),
                 )
             if not text_chunks:
                 raise BadRequest("OCR için işlenebilir belge bulunamadı.")
             ocr_text = "\n\n--- BELGE SINIRI ---\n\n".join(text_chunks)
-            extracted = await self._extract_invoice(ocr_text)
-            job["result"] = self._to_odoo_result(extracted, ocr_text)
+            extracted = await self._extract_document(ocr_text, doc_type=doc_type)
+            if doc_type == "expense":
+                job["result"] = self._to_expense_result(extracted, ocr_text)
+            elif doc_type == "applicant":
+                job["result"] = self._to_applicant_result(extracted, ocr_text)
+            else:
+                job["result"] = self._to_odoo_result(extracted, ocr_text)
             job["status"] = "success"
-            _logger.info("OCR + DeepSeek çıkarımı tamamlandı: token=%s", token)
+            _logger.info("OCR + LLM çıkarımı tamamlandı: token=%s doc_type=%s", token, doc_type)
         except Exception as exc:  # noqa: BLE001 - job must retain the error
             job["status"] = "error"
             job["error"] = scrub(str(exc))[:1000]
-            _logger.exception("OCR işlemi başarısız: token=%s", token)
+            _logger.exception("OCR işlemi başarısız: token=%s doc_type=%s", token, doc_type)
         await self._notify_odoo(token)
 
     def _webhook_target(self, token: str) -> str | None:
@@ -351,11 +465,13 @@ class OCRService:
         _logger.info("Odoo OCR webhook bildirimi gönderildi: token=%s", token)
 
     async def _extract_invoice(self, ocr_text: str) -> dict[str, Any]:
-        system = (
-            INVOICE_SYSTEM_PROMPT
-            + "\n"
-            + json.dumps(INVOICE_SCHEMA, ensure_ascii=False)
-        )
+        return await self._extract_document(ocr_text, doc_type="invoice")
+
+    async def _extract_document(
+        self, ocr_text: str, *, doc_type: str = "invoice"
+    ) -> dict[str, Any]:
+        prompt, schema = OCR_DOC_SPECS[doc_type]
+        system = prompt + "\n" + json.dumps(schema, ensure_ascii=False)
         payload = {
             "model": self.config.routes["ocr.extract.invoice"].model,
             "messages": [
@@ -372,7 +488,7 @@ class OCRService:
         )
         choices = response.get("choices") or []
         if not choices:
-            raise ProviderError("DeepSeek fatura çıkarımı boş yanıt döndürdü.")
+            raise ProviderError(f"LLM {doc_type} çıkarımı boş yanıt döndürdü.")
         content = (choices[0].get("message") or {}).get("content")
         if isinstance(content, list):
             content = "\n".join(
@@ -381,16 +497,64 @@ class OCRService:
                 if isinstance(part, dict)
             )
         if not content:
-            raise ProviderError("DeepSeek fatura çıkarımı metin döndürmedi.")
+            raise ProviderError(f"LLM {doc_type} çıkarımı metin döndürmedi.")
         try:
             data = json.loads(_strip_json_fences(str(content)))
         except json.JSONDecodeError as exc:
             raise ProviderError(
-                "DeepSeek fatura çıkarımı geçerli JSON döndürmedi."
+                f"LLM {doc_type} çıkarımı geçerli JSON döndürmedi."
             ) from exc
         if not isinstance(data, dict):
-            raise ProviderError("DeepSeek fatura çıkarımı JSON nesnesi değil.")
+            raise ProviderError(f"LLM {doc_type} çıkarımı JSON nesnesi değil.")
         return data
+
+    @staticmethod
+    def _to_expense_result(data: dict[str, Any], ocr_text: str) -> dict[str, Any]:
+        return {
+            "description": _selected(data.get("description") or ""),
+            "date": _selected(data.get("date") or ""),
+            "total": _selected(_number(data.get("total"))),
+            "subtotal": _selected(_number(data.get("subtotal"))),
+            "tax_amount": _selected(_number(data.get("tax_amount"))),
+            "tax_rate": _selected(
+                _number(data.get("tax_rate")) if data.get("tax_rate") is not None else None
+            ),
+            "currency": _selected(data.get("currency") or ""),
+            "supplier": _selected(data.get("vendor_name") or ""),
+            "VAT_Number": _selected(data.get("vendor_vat") or ""),
+            "category": _selected(data.get("category_hint") or ""),
+            "payment_method": _selected(data.get("payment_method") or ""),
+            "receipt_number": _selected(data.get("receipt_number") or ""),
+            "full_text_annotation": ocr_text,
+            "extraction": data,
+        }
+
+    @staticmethod
+    def _to_applicant_result(data: dict[str, Any], ocr_text: str) -> dict[str, Any]:
+        skills = [str(s) for s in (data.get("skills") or []) if s]
+        languages = [str(lang) for lang in (data.get("languages") or []) if lang]
+        education = data.get("education") if isinstance(data.get("education"), list) else []
+        work = data.get("work_experience") if isinstance(data.get("work_experience"), list) else []
+        return {
+            "name": _selected(data.get("full_name") or ""),
+            "email": _selected(data.get("email") or ""),
+            "phone": _selected(data.get("phone") or ""),
+            "mobile": _selected(data.get("mobile") or ""),
+            "linkedin": _selected(data.get("linkedin") or ""),
+            "location": _selected(data.get("location") or ""),
+            "summary": _selected(data.get("summary") or ""),
+            "experience_years": _selected(
+                _number(data.get("experience_years"))
+                if data.get("experience_years") is not None
+                else None
+            ),
+            "skills": skills,
+            "languages": languages,
+            "education": education,
+            "work_experience": work,
+            "full_text_annotation": ocr_text,
+            "extraction": data,
+        }
 
     @staticmethod
     def _to_odoo_result(data: dict[str, Any], ocr_text: str) -> dict[str, Any]:

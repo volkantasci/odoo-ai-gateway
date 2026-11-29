@@ -163,6 +163,19 @@ def create_app(
     async def root() -> dict[str, str]:
         return {"service": "odoo-ai-gateway", "status": "ok"}
 
+    @app.get("/capabilities")
+    async def capabilities(request: Request) -> dict[str, Any]:
+        routes = request.app.state.service.config.routes
+        return {
+            "service": "odoo-ai-gateway",
+            "olg_enabled": True,
+            "ocr_enabled": routes["ocr.engine"].enabled,
+            "ocr_doc_types": ["invoice", "expense", "applicant"],
+            "embeddings_enabled": routes["embeddings"].enabled,
+            "transcription_enabled": routes["transcription"].enabled,
+            "image_generation_enabled": routes["image"].enabled,
+        }
+
     @app.post("/api/odoo_ai/1/get_completions_sync")
     async def get_completions_sync(request: Request) -> JSONResponse:
         async def sync_handler(svc: GatewayService, params: dict[str, Any]) -> dict[str, Any]:
@@ -241,6 +254,69 @@ def create_app(
             request,
             lambda svc, params: svc.ocr.validate(params),
         )
+
+    @app.post("/api/extract/{doc_type}/2/parse")
+    async def ocr_doc_parse(doc_type: str, request: Request) -> JSONResponse:
+        return await handle_jsonrpc(
+            request,
+            lambda svc, params: svc.ocr.parse(params, doc_type=doc_type),
+        )
+
+    @app.post("/api/extract/{doc_type}/2/get_result")
+    async def ocr_doc_get_result(doc_type: str, request: Request) -> JSONResponse:
+        return await handle_jsonrpc(
+            request,
+            lambda svc, params: svc.ocr.get_result(params),
+        )
+
+    @app.post("/api/extract/{doc_type}/2/validate")
+    async def ocr_doc_validate(doc_type: str, request: Request) -> JSONResponse:
+        return await handle_jsonrpc(
+            request,
+            lambda svc, params: svc.ocr.validate(params),
+        )
+
+    @app.post("/api/olg/1/chat")
+    async def olg_chat(request: Request) -> JSONResponse:
+        async def olg_handler(svc: GatewayService, params: dict[str, Any]) -> dict[str, Any]:
+            prompt = params.get("prompt")
+            history = params.get("conversation_history") or []
+            if not isinstance(history, list):
+                raise BadRequest("conversation_history liste olmalıdır.")
+            messages: list[dict[str, Any]] = []
+            for item in history:
+                if isinstance(item, dict) and item.get("role") and item.get("content") is not None:
+                    messages.append(item)
+            if prompt:
+                messages.append(
+                    {"role": "user", "content": [{"type": "text", "text": str(prompt)}]}
+                )
+            if not messages:
+                raise BadRequest("OLG isteğinde prompt veya conversation_history zorunludur.")
+            completion_params: dict[str, Any] = {
+                "messages": messages,
+                "usage": params.get("usage") or "olg",
+            }
+            if params.get("system_prompt"):
+                completion_params["instructions"] = str(params["system_prompt"])
+            if params.get("schema"):
+                completion_params["schema"] = params["schema"]
+            if params.get("boost_reasoning"):
+                completion_params["boost_reasoning"] = True
+            assistant = await svc.complete(completion_params)
+            parts = assistant.get("content") or []
+            text_chunks = [
+                str(p.get("text") or "")
+                for p in parts
+                if isinstance(p, dict) and p.get("type") == "text"
+            ]
+            return {
+                "status": "success",
+                "content": "\n".join(c for c in text_chunks if c),
+                "assistant": assistant,
+            }
+
+        return await handle_jsonrpc(request, olg_handler)
 
     return app
 
