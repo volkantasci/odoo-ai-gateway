@@ -7,6 +7,7 @@ import logging
 import re
 import time
 import uuid
+from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -204,10 +205,82 @@ Kurallar:
 JSON şeması:
 """.strip()
 
+BANK_STATEMENT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "balance_start": {
+            "type": ["number", "null"],
+            "description": "Dönem başı bakiye",
+        },
+        "balance_end": {
+            "type": ["number", "null"],
+            "description": "Dönem sonu bakiye",
+        },
+        "date": {"type": ["string", "null"], "description": "YYYY-MM-DD"},
+        "currency": {"type": ["string", "null"], "description": "ISO 4217"},
+        "bank_name": {"type": ["string", "null"]},
+        "account_number": {
+            "type": ["string", "null"],
+            "description": "IBAN veya hesap numarası",
+        },
+        "statement_lines": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "date": {"type": ["string", "null"], "description": "YYYY-MM-DD"},
+                    "amount": {
+                        "type": ["number", "null"],
+                        "description": "İşaretli tutar: giriş pozitif, çıkış negatif",
+                    },
+                    "description": {"type": ["string", "null"]},
+                    "reference": {"type": ["string", "null"]},
+                    "partner_name": {"type": ["string", "null"]},
+                    "balance": {
+                        "type": ["number", "null"],
+                        "description": "Satır sonrası yürüyen bakiye",
+                    },
+                },
+            },
+        },
+        "extra_fields": {
+            "type": "object",
+            "description": "OCR'da bulunan diğer belge alanları; anahtar-değer.",
+            "additionalProperties": True,
+        },
+    },
+}
+
+BANK_STATEMENT_SYSTEM_PROMPT = """
+Sen bir banka hesap ekstresi (banka ekstresi) veri çıkarım motorusun. Sana
+verilen OCR metnini kullanarak ekstreyi yapılandırılmış JSON'a çevir. Yalnızca
+geçerli JSON döndür.
+
+Kurallar:
+- OCR metninde olmayan bilgiyi uydurma; okunamayan veya boş alanları null bırak.
+- Ekstre başlığından dönem başı bakiyeyi `balance_start`, dönem sonu bakiyeyi
+  `balance_end`, ekstre tarihini `date`, para birimini `currency` alanlarına yaz.
+  Banka adı `bank_name`, IBAN veya hesap numarası `account_number` olsun.
+- Tarihleri YYYY-MM-DD, para tutarlarını ondalık nokta ile sayı, para birimini
+  ISO 4217 kodu (TRY, USD, EUR) olarak ver.
+- Tüm hareket satırlarını belgedeki sırayla `statement_lines` altında çıkar.
+  Her satırda tarih (`date`), işaretli tutar (`amount`), açıklama (`description`),
+  referans numarası (`reference`), varsa karşı taraf adı (`partner_name`) ve
+  varsa satır sonrası bakiye (`balance`) olsun.
+- `amount` işaretli olsun: hesaba giren para pozitif, hesaptan çıkan para negatif.
+- OCR'da bulunan fakat şemada açıkça yer almayan alanları `extra_fields`
+  nesnesine koy.
+- JSON dışında açıklama, markdown veya kod bloğu yazma.
+
+JSON şeması:
+""".strip()
+
 OCR_DOC_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
     "invoice": (INVOICE_SYSTEM_PROMPT, INVOICE_SCHEMA),
     "expense": (EXPENSE_SYSTEM_PROMPT, EXPENSE_SCHEMA),
     "applicant": (APPLICANT_SYSTEM_PROMPT, APPLICANT_SCHEMA),
+    "bank_statement": (BANK_STATEMENT_SYSTEM_PROMPT, BANK_STATEMENT_SCHEMA),
 }
 
 
@@ -234,6 +307,56 @@ def _number(value: Any, default: float = 0.0) -> float:
         return float(text)
     except ValueError:
         return default
+
+
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _nullable_number(value: Any) -> float | None:
+    """Parse a numeric value for bank statements; unreadable input stays null."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip().replace(" ", "")
+    if not text:
+        return None
+    if "," in text and "." in text:
+        text = text.replace(".", "").replace(",", ".")
+    elif "," in text:
+        text = text.replace(",", ".")
+    cleaned = re.sub(r"[^0-9.\-]", "", text)
+    if not re.search(r"\d", cleaned):
+        return None
+    try:
+        return float(cleaned)
+    except ValueError:
+        return None
+
+
+def _iso_date(value: Any) -> str | None:
+    """Normalize a statement date to ISO YYYY-MM-DD; unreadable input stays null."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    candidate = text[:10] if len(text) >= 10 and _ISO_DATE_RE.match(text[:10]) else text
+    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(candidate, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
+def _text_or_none(value: Any) -> str | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return str(value)
+    text = str(value).strip()
+    return text or None
 
 
 def _selected(value: Any) -> dict[str, Any]:
@@ -395,6 +518,8 @@ class OCRService:
                 job["result"] = self._to_expense_result(extracted, ocr_text)
             elif doc_type == "applicant":
                 job["result"] = self._to_applicant_result(extracted, ocr_text)
+            elif doc_type == "bank_statement":
+                job["result"] = self._to_bank_statement_result(extracted, ocr_text)
             else:
                 job["result"] = self._to_odoo_result(extracted, ocr_text)
             job["status"] = "success"
@@ -552,6 +677,37 @@ class OCRService:
             "languages": languages,
             "education": education,
             "work_experience": work,
+            "full_text_annotation": ocr_text,
+            "extraction": data,
+        }
+
+    @staticmethod
+    def _to_bank_statement_result(data: dict[str, Any], ocr_text: str) -> dict[str, Any]:
+        currency = _text_or_none(data.get("currency"))
+        raw_lines = data.get("statement_lines")
+        lines: list[dict[str, Any]] = []
+        if isinstance(raw_lines, list):
+            for line in raw_lines:
+                if not isinstance(line, dict):
+                    continue
+                normalized = {
+                    "date": _iso_date(line.get("date")),
+                    "amount": _nullable_number(line.get("amount")),
+                    "description": _text_or_none(line.get("description")),
+                    "reference": _text_or_none(line.get("reference")),
+                    "partner_name": _text_or_none(line.get("partner_name")),
+                    "balance": _nullable_number(line.get("balance")),
+                }
+                if any(value is not None for value in normalized.values()):
+                    lines.append(normalized)
+        return {
+            "balance_start": _selected(_nullable_number(data.get("balance_start"))),
+            "balance_end": _selected(_nullable_number(data.get("balance_end"))),
+            "date": _selected(_iso_date(data.get("date"))),
+            "currency": _selected(currency.upper() if currency else None),
+            "bank_name": _selected(_text_or_none(data.get("bank_name"))),
+            "account_number": _selected(_text_or_none(data.get("account_number"))),
+            "statement_lines": lines,
             "full_text_annotation": ocr_text,
             "extraction": data,
         }

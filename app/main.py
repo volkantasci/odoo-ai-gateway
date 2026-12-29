@@ -11,6 +11,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from .config import Settings, get_settings
+from .ocr import OCR_DOC_SPECS
 from .protocol import (
     BadRequest,
     GatewayError,
@@ -170,7 +171,7 @@ def create_app(
             "service": "odoo-ai-gateway",
             "olg_enabled": True,
             "ocr_enabled": routes["ocr.engine"].enabled,
-            "ocr_doc_types": ["invoice", "expense", "applicant"],
+            "ocr_doc_types": list(OCR_DOC_SPECS),
             "embeddings_enabled": routes["embeddings"].enabled,
             "transcription_enabled": routes["transcription"].enabled,
             "image_generation_enabled": routes["image"].enabled,

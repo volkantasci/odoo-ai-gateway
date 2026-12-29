@@ -234,6 +234,10 @@ POST /api/extract/invoice/2/get_result
 POST /api/extract/invoice/2/validate
 ```
 
+`invoice` yanı sıra `expense`, `applicant` ve `bank_statement` belge türleri aynı
+`/api/extract/<doc_type>/2/{parse,get_result,validate}` deseniyle desteklenir;
+`GET /capabilities` güncel listeyi `ocr_doc_types` alanında döner.
+
 `parse` belgeyi kuyruğa alır; `get_result` Odoo tarafından poll edilir. Odoo
 `parse` isteğinde `webhook_url` gönderir; iş bitince gateway
 `.../request_done/<document_token>` adresini çağırır ve Odoo sonucu beklemeden
@@ -244,6 +248,21 @@ aynı anda çeker. Odoo'nun `ir.cron` görevleri yalnızca yedek/uzlaştırma i�
 `due_date`, `total`, `subtotal`, `total_tax_amount`, `currency`, `VAT_Number`,
 `payment_ref`, `iban`, `invoice_lines` ve `full_text_annotation` alanlarını
 içerir. Tüm ham DeepSeek JSON'u ayrıca `extraction` anahtarında saklanır.
+
+### Banka hesap ekstresi (`bank_statement`)
+
+`POST /api/extract/bank_statement/2/parse` bir banka hesap ekstresini (PDF veya
+görsel) OCR'dan geçirir ve yapılandırılmış ekstre çıkarır. Yanıt, diğer türler
+gibi `selected_value` sarmalayıcılı alanlar ve `statement_lines` listesi içerir:
+
+- Başlık: `balance_start`, `balance_end`, `date` (YYYY-MM-DD), `currency`
+  (ISO 4217), `bank_name`, `account_number` (IBAN veya hesap no).
+- `statement_lines`: her satırda `date`, `amount` (işaretli sayı; giriş pozitif,
+  çıkış negatif), `description`, `reference`, `partner_name` ve `balance`
+  (varsa satır sonrası bakiye).
+- Okunamayan veya belgede bulunmayan alanlar `null` döner; sayısal alanlar
+  sayıya, tarihler ISO biçime normalize edilir. Ham DeepSeek JSON'u `extraction`,
+  tam OCR metni `full_text_annotation` alanındadır.
 
 > OCR işlerinin çalışma durumu gateway sürecinin belleğinde tutulur; kalıcı
 > kayıt Odoo tarafındadır (`extract_state`, `extract_document_uuid`). Gateway
@@ -266,7 +285,7 @@ dosyalar için vision hattı kullanılabilir.
 - Senkron ve webhook tabanlı asenkron akış
 - OpenRouter `qwen/qwen3-embedding-8b` dahil OpenAI uyumlu embedding
 - OpenRouter üzerinden `microsoft/mai-transcribe-2` veya başka bir STT modeli
-- Datalab Chandra 2 OCR + DeepSeek fatura çıkarımı
+- Datalab Chandra 2 OCR + DeepSeek fatura, masraf, özgeçmiş ve banka ekstresi çıkarımı
 - Odoo `iap_extract` uyumlu parse/get_result/validate endpointleri
 - DeepSeek vision destekli görsel input
 - Opsiyonel OpenAI uyumlu görsel üretimi

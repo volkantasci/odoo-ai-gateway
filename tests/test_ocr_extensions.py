@@ -67,7 +67,7 @@ def test_capabilities_lists_ocr_doc_types_and_olg():
     assert body["service"] == "odoo-ai-gateway"
     assert body["olg_enabled"] is True
     assert body["ocr_enabled"] is True
-    assert body["ocr_doc_types"] == ["invoice", "expense", "applicant"]
+    assert body["ocr_doc_types"] == ["invoice", "expense", "applicant", "bank_statement"]
 
 
 @pytest.mark.asyncio
