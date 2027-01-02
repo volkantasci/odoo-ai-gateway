@@ -156,11 +156,12 @@ EXPECTED = {
         "image": None,
     },
     "image": {
-        "chat": ("deepseek", "https://api.deepseek.com/v1", "k-text"),
+        "chat": ("openrouter", OR_URL, "k-text"),
         "chat_headers": {
             "Authorization": "Bearer k-text",
             "Content-Type": "application/json",
             "Accept": "application/json",
+            "HTTP-Referer": "https://r.test",
         },
         "embeddings": None,
         "transcription": None,
@@ -219,7 +220,7 @@ def test_completion_payload_parity():
     tool = {"name": "t", "instructions": "x", "schema": {"type": "object", "properties": {}}}
 
     payload, timeout = build_completion_request(_params(), settings)
-    assert payload["model"] == "deepseek-chat"
+    assert payload["model"] == "deepseek/deepseek-v4.1-flash-1214"
     assert payload["stream"] is False
     assert payload["temperature"] == 0.2
     assert payload["max_tokens"] == 4096
@@ -227,10 +228,10 @@ def test_completion_payload_parity():
     assert timeout == 180.0
 
     payload, _ = build_completion_request(_params(boost_reasoning=True), settings)
-    assert payload["model"] == "deepseek-reasoner"
+    assert payload["model"] == "deepseek/deepseek-v4.1-flash-1214"
 
     payload, _ = build_completion_request(_params(boost_reasoning=True, tools=[tool]), settings)
-    assert payload["model"] == "deepseek-chat"
+    assert payload["model"] == "deepseek/deepseek-v4.1-flash-1214"
     assert payload["tool_choice"] == "auto"
     assert payload["tools"][0]["function"]["name"] == "t"
 
@@ -302,7 +303,7 @@ async def test_ocr_extraction_and_datalab_parity():
     service = OCRService(settings, chat)
     await service._extract_invoice("metin")
     payload, timeout = chat.calls[0]
-    assert payload["model"] == "deepseek-chat"
+    assert payload["model"] == "deepseek/deepseek-v4.1-flash-1214"
     assert payload["max_tokens"] == 12000
     assert timeout == 180.0
 

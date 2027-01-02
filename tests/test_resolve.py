@@ -73,7 +73,7 @@ def test_direct_key_beats_file(tmp_path):
 def test_invoice_model_falls_back_to_chat_model():
     cfg = resolve(_plain()).config
     route = cfg.routes["ocr.extract.invoice"]
-    assert route.model == "deepseek-chat"
+    assert route.model == "deepseek/deepseek-v4.1-flash-1214"
     assert cfg.sources["routes.ocr.extract.invoice.model"].via == "routes.chat.model"
     cfg = resolve(_plain(invoice_extraction_model="m2")).config
     assert cfg.routes["ocr.extract.invoice"].model == "m2"
@@ -233,7 +233,7 @@ def test_route_model_override_and_clear(kr):
     )
     cleared = ssnap([sconn(kind="deepseek")], [sroute("chat", connection_id="c1")])
     cfg = resolve(s, cleared, kr).config
-    assert cfg.routes["chat"].model == "deepseek-chat"
+    assert cfg.routes["chat"].model == "deepseek/deepseek-v4.1-flash-1214"
     assert cfg.sources["routes.chat.model"].source == "default"
     s2 = _plain(text_model="env-model")
     cfg = resolve(s2, cleared, kr).config

@@ -292,7 +292,7 @@ def test_take_over_text_keeps_followers_following(kr):
     cfg = resolve(s, snap, kr).config
     for f in ("chat", "chat.reasoning", "ocr.extract.invoice"):
         assert cfg.routes[f].connection_id == "txt"
-    assert cfg.connection("chat").base_url == "https://api.deepseek.com/v1"
+    assert cfg.connection("chat").base_url == "https://openrouter.ai/api/v1"
 
 
 def test_take_over_copies_key_only_when_ticked(kr):
