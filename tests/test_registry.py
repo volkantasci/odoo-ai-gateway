@@ -80,7 +80,7 @@ async def test_request_finishes_on_old_bundle_after_swap():
             gate.set()
             r1 = await first
             r2 = await client.post("/api/odoo_ai/1/get_completions_sync", json=RPC)
-    assert seen == ["deepseek-chat", "new-model"]
+    assert seen == ["deepseek/deepseek-v4.1-flash-1214", "new-model"]
     assert r1.status_code == r2.status_code == 200
     await registry.close()
 

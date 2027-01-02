@@ -10,7 +10,6 @@ Network=myodoo-internal
 NetworkAlias=odoo-ai-gateway
 PublishPort=127.0.0.1:8001:8001
 EnvironmentFile=%h/services/odoo-ai-gateway-runtime/gateway.env
-Volume=%h/services/myodoo/secrets/deepseek_api_key:/run/secrets/deepseek_api_key:ro,Z
 Volume=%h/services/myodoo/secrets/openrouter_api_key:/run/secrets/openrouter_api_key:ro,Z
 Volume=%h/services/myodoo/secrets/datalab_api_key:/run/secrets/datalab_api_key:ro,Z
 Volume=%h/services/myodoo/secrets/gateway_master_key:/run/secrets/gateway_master_key:ro,Z

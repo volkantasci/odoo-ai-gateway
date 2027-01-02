@@ -37,19 +37,21 @@ class Settings(BaseSettings):
     # Text provider
     # ------------------------------------------------------------------
     provider: str = Field(
-        "deepseek", validation_alias=AliasChoices("AI_PROVIDER", "PROVIDER")
+        "openrouter", validation_alias=AliasChoices("AI_PROVIDER", "PROVIDER")
     )
     api_key: SecretStr | None = Field(
-        None, validation_alias=AliasChoices("AI_API_KEY", "API_KEY")
+        None,
+        validation_alias=AliasChoices("AI_API_KEY", "API_KEY", "OPENROUTER_API_KEY"),
     )
     api_key_file: str | None = Field(
-        None, validation_alias=AliasChoices("AI_API_KEY_FILE", "API_KEY_FILE")
+        "/run/secrets/openrouter_api_key",
+        validation_alias=AliasChoices("AI_API_KEY_FILE", "API_KEY_FILE"),
     )
     base_url: str | None = Field(
         None, validation_alias=AliasChoices("AI_BASE_URL", "BASE_URL")
     )
-    text_model: str = "deepseek-chat"
-    text_reasoning_model: str | None = "deepseek-reasoner"
+    text_model: str = "deepseek/deepseek-v4.1-flash-1214"
+    text_reasoning_model: str | None = "deepseek/deepseek-v4.1-flash-1214"
     openrouter_referer: str | None = None
     openrouter_title: str | None = None
 
@@ -145,7 +147,7 @@ class Settings(BaseSettings):
 
     @staticmethod
     def _normalize_provider(provider: str | None) -> str:
-        value = (provider or "deepseek").strip().lower()
+        value = (provider or "openrouter").strip().lower()
         aliases = {
             "open-router": "openrouter",
             "open_router": "openrouter",
@@ -218,7 +220,12 @@ class Settings(BaseSettings):
     def transcription_api_key_effective(self) -> str | None:
         if self.transcription_api_key:
             return self.transcription_api_key.get_secret_value()
-        return self._read_secret_file(self.transcription_api_key_file)
+        from_file = self._read_secret_file(self.transcription_api_key_file)
+        if from_file:
+            return from_file
+        if self._normalize_provider(self.transcription_provider) == self.provider_name:
+            return self.chat_api_key
+        return None
 
     @property
     def image_api_key_effective(self) -> str | None:

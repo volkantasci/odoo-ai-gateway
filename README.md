@@ -127,20 +127,27 @@ Callback gövdesi:
 ## Sağlayıcı ve model yapılandırması
 
 Metin sağlayıcısı `AI_PROVIDER`, metin modeli `TEXT_MODEL` ile değiştirilir.
-Varsayılan/önerilen metin profili DeepSeek doğrudan bağlantıdır:
+Varsayılan/önerilen metin profili OpenRouter üzerinden DeepSeek V4.1 Flash 1214'tür:
 
 ```dotenv
-AI_PROVIDER=deepseek
-AI_API_KEY_FILE=/run/secrets/deepseek_api_key
-AI_BASE_URL=https://api.deepseek.com/v1
-TEXT_MODEL=deepseek-chat
-TEXT_REASONING_MODEL=deepseek-reasoner
+AI_PROVIDER=openrouter
+AI_API_KEY_FILE=/run/secrets/openrouter_api_key
+AI_BASE_URL=https://openrouter.ai/api/v1
+TEXT_MODEL=deepseek/deepseek-v4.1-flash-1214
+TEXT_REASONING_MODEL=deepseek/deepseek-v4.1-flash-1214
 ```
 
-Metin anahtarı `/run/secrets/deepseek_api_key` dosyasından okunur. Anahtar
-repoya, `.env.example` dosyasına veya imaja konmaz. Farklı bir OpenAI uyumlu
-sağlayıcıya geçmek için yalnızca `AI_PROVIDER`, `AI_BASE_URL`, `TEXT_MODEL` ve
-gerekirse `AI_API_KEY_FILE` değiştirilir.
+Metin anahtarı `/run/secrets/openrouter_api_key` dosyasından veya
+`OPENROUTER_API_KEY` / `AI_API_KEY` ortam değişkeninden okunur. Anahtar repoya,
+`.env.example` dosyasına veya imaja konmaz. Yerel geliştirmede anahtar
+`~/openrouter_env.env` gibi bir dosyadan `set -a; source ~/openrouter_env.env; set +a`
+ile yüklenebilir; üretimde secret dosyası kullanın. Farklı bir OpenAI uyumlu
+sağlayıcıya (ör. DeepSeek doğrudan bağlantı) geçmek için `AI_PROVIDER`,
+`AI_BASE_URL`, `TEXT_MODEL`, `TEXT_REASONING_MODEL` ve gerekirse
+`AI_API_KEY_FILE` değiştirilir. Doğrudan DeepSeek profili: `AI_PROVIDER=deepseek`,
+`AI_BASE_URL=https://api.deepseek.com/v1`, `TEXT_MODEL=deepseek-chat`,
+`TEXT_REASONING_MODEL=deepseek-reasoner`, `AI_API_KEY_FILE=/run/secrets/deepseek_api_key`.
+OpenRouter API dokümantasyonu: <https://openrouter.ai/docs>.
 
 ## Embedding
 
@@ -312,9 +319,9 @@ Depoyu ve paneli kullanmak için `python -m app.serve` ile başlatın.
 ```bash
 docker build -t odoo-ai-gateway:local .
 docker run --rm -p 127.0.0.1:8000:8000 \
-  -e AI_PROVIDER=deepseek \
+  -e AI_PROVIDER=openrouter \
   -e AI_API_KEY=... \
-  -e TEXT_MODEL=deepseek-chat \
+  -e TEXT_MODEL=deepseek/deepseek-v4.1-flash-1214 \
   -e EMBEDDINGS_ENABLED=true \
   -e EMBEDDINGS_PROVIDER=openrouter \
   -e EMBEDDINGS_API_KEY=... \
@@ -354,7 +361,6 @@ Network=myodoo-internal
 NetworkAlias=odoo-ai-gateway
 PublishPort=127.0.0.1:8001:8001
 EnvironmentFile=%h/services/odoo-ai-gateway-runtime/gateway.env
-Volume=%h/services/myodoo/secrets/deepseek_api_key:/run/secrets/deepseek_api_key:ro,Z
 Volume=%h/services/myodoo/secrets/openrouter_api_key:/run/secrets/openrouter_api_key:ro,Z
 Volume=%h/services/myodoo/secrets/datalab_api_key:/run/secrets/datalab_api_key:ro,Z
 Volume=%h/services/myodoo/secrets/gateway_master_key:/run/secrets/gateway_master_key:ro,Z
@@ -568,7 +574,7 @@ yeni inode oluşturur ve container eski içeriği görmeye devam eder. Bu yüzde
 bir secret dosyası (API anahtarı, parola özeti) yerinde yeniden yazılır:
 
 ```bash
-cat yeni_anahtar > ~/services/myodoo/secrets/deepseek_api_key
+cat yeni_anahtar > ~/services/myodoo/secrets/openrouter_api_key
 ```
 
 Ardından panelde **"Ortam dosyalarını yeniden oku"** düğmesine basın. Bu işlem
@@ -638,9 +644,10 @@ curl -s http://127.0.0.1:8000/api/odoo_ai/1/get_embeddings \
 
 ## Güvenlik notları
 
-- Metin anahtarı `/run/secrets/deepseek_api_key`, embedding/STT anahtarı
-  `/run/secrets/openrouter_api_key`, OCR anahtarı `/run/secrets/datalab_api_key`
-  üzerinden okunur.
+- Metin, embedding ve STT anahtarı `/run/secrets/openrouter_api_key` (veya
+  `OPENROUTER_API_KEY` ortam değişkeni), OCR anahtarı `/run/secrets/datalab_api_key`
+  üzerinden okunur. Doğrudan DeepSeek profili kullanılırsa ayrı
+  `/run/secrets/deepseek_api_key` mount edilir (varsayılan değildir).
 - Rootless Podman'de secret dosyaları `odoo:odoo 640` olabilir; container
   `User=1005:1005` + `UserNS=keep-id` ile host `odoo` kullanıcısına eşlenir.
 - Odoo'ya bakan 8000 portu dışarıya açılmaz; yalnızca `myodoo-internal` ağından erişilir.
